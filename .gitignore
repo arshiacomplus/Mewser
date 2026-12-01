@@ -57,6 +57,7 @@ captures/
 *.csr
 .env
 .env.*
+.mewser-dev.env
 !.env.example
 id_rsa*
 id_ed25519*

@@ -20,7 +20,8 @@ impl Default for GatewayConfig {
             read_timeout: Duration::from_secs(10),
             max_response_bytes: 2 * 1024 * 1024,
             max_redirects: 5,
-            user_agent: "MewserGateway/0.1".to_string(),
+            user_agent: "Mozilla/5.0 (compatible; MewserGateway/0.1; +https://github.com/arshiacomplus/Mewser)"
+                .to_string(),
             listen_addr: SocketAddr::from(([127, 0, 0, 1], 4040)),
             allow_loopback_for_testing: false,
             auth_token: None,

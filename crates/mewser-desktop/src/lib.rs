@@ -6,8 +6,8 @@ pub mod state;
 
 pub use adapter::BrowserEngineAdapter;
 pub use app::{
-    normalize_input_url, validate_direct_domain, validate_direct_suffix, validate_gateway_endpoint,
-    validate_socket_addr, MewserApp, MewserAppModel, TabModel,
+    format_tab_title, normalize_input_url, validate_direct_domain, validate_direct_suffix,
+    validate_gateway_endpoint, validate_socket_addr, MewserApp, MewserAppModel, TabModel,
 };
 pub use controller::{
     ConnectedProfileSnapshot, MasterDnsConfig, MasterDnsController, ProfileUiState, TunnelState,

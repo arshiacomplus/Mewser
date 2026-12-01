@@ -391,6 +391,8 @@ fn test_secret_separation_from_serialized_metadata() {
         tunnel_encryption_method: profile.encryption_method,
         tunnel_resolvers: profile.resolvers.clone(),
         tunnel_auto_connect: store.auto_connect,
+        search_provider: mewser_desktop::state::SearchProvider::Google,
+        bookmarks: vec![],
     };
 
     let serialized_profile = serde_json::to_string(&profile).unwrap();
@@ -694,4 +696,80 @@ fn test_startup_timeout_invalid_save_prevention_and_preservation() {
         Some(120),
         "Stored timeout must update to 120"
     );
+}
+
+#[test]
+fn test_gtk_profile_row_selection_no_reentrancy_crash() {
+    let _guard = ENV_LOCK.lock().unwrap();
+    if gtk::init().is_err() {
+        eprintln!("GTK display not available, skipping UI callback test");
+        return;
+    }
+
+    use gtk::prelude::*;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    let profile_list = gtk::ListBox::new();
+    let viewed_id = Rc::new(RefCell::new(Some("prof_1".to_string())));
+    let list_ids = Rc::new(RefCell::new(vec![
+        "prof_1".to_string(),
+        "prof_2".to_string(),
+    ]));
+
+    let row1 = gtk::ListBoxRow::new();
+    let box1 = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    box1.style_context().add_class("profile-card-active");
+    row1.add(&box1);
+    profile_list.add(&row1);
+
+    let row2 = gtk::ListBoxRow::new();
+    let box2 = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    row2.add(&box2);
+    profile_list.add(&row2);
+
+    let viewed_c = Rc::clone(&viewed_id);
+    let list_ids_c = Rc::clone(&list_ids);
+
+    profile_list.connect_row_selected(move |lb, row_opt| {
+        if let Some(row) = row_opt {
+            let idx = row.index();
+            if idx >= 0 {
+                let ids = list_ids_c.borrow();
+                if let Some(target_id) = ids.get(idx as usize) {
+                    if viewed_c.borrow().as_ref() != Some(target_id) {
+                        *viewed_c.borrow_mut() = Some(target_id.clone());
+                        for child in lb.children() {
+                            if let Ok(r) = child.downcast::<gtk::ListBoxRow>() {
+                                let is_sel = &r == row;
+                                if let Some(card_box) = r.child() {
+                                    if is_sel {
+                                        card_box.style_context().add_class("profile-card-active");
+                                    } else {
+                                        card_box
+                                            .style_context()
+                                            .remove_class("profile-card-active");
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    });
+
+    // Simulate switching between profiles multiple times
+    profile_list.select_row(Some(&row2));
+    assert_eq!(*viewed_id.borrow(), Some("prof_2".to_string()));
+    assert!(box2.style_context().has_class("profile-card-active"));
+    assert!(!box1.style_context().has_class("profile-card-active"));
+
+    profile_list.select_row(Some(&row1));
+    assert_eq!(*viewed_id.borrow(), Some("prof_1".to_string()));
+    assert!(box1.style_context().has_class("profile-card-active"));
+    assert!(!box2.style_context().has_class("profile-card-active"));
+
+    profile_list.select_row(Some(&row2));
+    assert_eq!(*viewed_id.borrow(), Some("prof_2".to_string()));
 }

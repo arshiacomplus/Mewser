@@ -39,9 +39,9 @@ sudo pacman -S gtk3 webkit2gtk-4.1 libsoup3
 ### Option 1: Debian/Ubuntu Native Package (`.deb`)
 
 ```bash
-sudo dpkg -i mewser-desktop_0.1.1_amd64.deb
+sudo dpkg -i mewser-desktop_0.1.2_amd64.deb
 # Or via apt to automatically install any missing dependencies:
-sudo apt install ./mewser-desktop_0.1.1_amd64.deb
+sudo apt install ./mewser-desktop_0.1.2_amd64.deb
 ```
 
 ### Option 2: Generic Linux Archive (`.tar.gz`)
@@ -85,3 +85,18 @@ sudo ./install.sh
    * **SOCKS5**: Transport set to `SOCKS5`, proxy set to `127.0.0.1:1080`, gateway endpoint set to `<YOUR_VPS_PUBLIC_IP>:4040`.
 4. Enter your Gateway Bearer Authentication Token (generated when deploying `deploy-gateway.sh` on your VPS).
 5. Switch the address bar mode badge from `[Standard]` to `[Resilient]` to browse in text mode over your DNS tunnel.
+
+---
+
+## Bundled Third-Party Components & Provenance
+
+Mewser Desktop bundles the official MasterDNS client runtime to provide out-of-the-box DNS tunnel connectivity for Resilient Text Mode.
+
+* **Component**: MasterDnsVPN Client Runtime (Linux AMD64)
+* **Binary Name**: `MasterDnsVPN_Client_Linux_AMD64_v2026.06.13.234407-7de2476` (symlinked as `mdns`)
+* **Upstream Project**: [MasterDnsVPN](https://github.com/masterking32/MasterDnsVPN)
+* **Upstream Release**: `v2026.06.13.234407-7de2476`
+* **Official Download URL**: `https://github.com/masterking32/MasterDnsVPN/releases/download/v2026.06.13.234407-7de2476/MasterDnsVPN_Client_Linux_AMD64.tar.gz`
+* **Release Tarball SHA-256**: `f28d760402fd3b1a7bb9b7f74168ddb11c41467e44b987d4f4c89016cb7fcdac`
+* **Executable Binary SHA-256**: `dbe8b7c8de12e76ac3fd8d6eca4a98d43e358173193be24a886f290220512d67`
+* **License**: MIT License (Copyright (c) 2026 Amin Mahmoudi). See `copyright` (Debian) or `LICENSE-MasterDNS` (Tarball).

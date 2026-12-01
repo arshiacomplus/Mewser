@@ -89,8 +89,8 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
 }
 
 fn handle_connection(mut stream: TcpStream, gateway: &Gateway) -> std::io::Result<()> {
-    stream.set_read_timeout(Some(Duration::from_secs(5)))?;
-    stream.set_write_timeout(Some(Duration::from_secs(5)))?;
+    stream.set_read_timeout(Some(Duration::from_secs(15)))?;
+    stream.set_write_timeout(Some(Duration::from_secs(30)))?;
 
     let mut reader = BufReader::new(stream.try_clone()?);
     let mut request_line = String::new();

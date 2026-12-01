@@ -439,6 +439,7 @@ impl MasterDnsController {
     ) -> Result<SocketAddr, String> {
         // Preflight validation before disconnecting active tunnel
         if let Err(e) = target_profile.validate() {
+            let _ = self.disconnect();
             *self.endpoint.lock().unwrap() = None;
             *self.connected_snapshot.lock().unwrap() = None;
             *self.state.lock().unwrap() =
@@ -450,6 +451,7 @@ impl MasterDnsController {
                 "Encryption key for profile '{}' is missing or empty. Please configure credentials.",
                 target_profile.name
             );
+            let _ = self.disconnect();
             *self.endpoint.lock().unwrap() = None;
             *self.connected_snapshot.lock().unwrap() = None;
             *self.state.lock().unwrap() = TunnelState::Failed(err.clone());
@@ -463,6 +465,7 @@ impl MasterDnsController {
         match self.connect_profile(target_profile, secret) {
             Ok(ep) => Ok(ep),
             Err(e) => {
+                let _ = self.disconnect();
                 *self.endpoint.lock().unwrap() = None;
                 *self.connected_snapshot.lock().unwrap() = None;
                 *self.state.lock().unwrap() = TunnelState::Failed(format!(
@@ -716,7 +719,7 @@ impl MasterDnsController {
         if let Some(ref target) = cfg.probe_target {
             if let Some((host, port_s)) = target.split_once(':') {
                 if let Ok(p) = port_s.parse::<u16>() {
-                    if probe_socks5_data_plane(assigned_endpoint, host, p, Duration::from_secs(3))
+                    if probe_socks5_data_plane(assigned_endpoint, host, p, Duration::from_secs(8))
                         .is_ok()
                     {
                         data_plane_verified = true;
@@ -1128,7 +1131,7 @@ pub fn probe_socks5_data_plane(
         .read_exact(&mut resp_buf)
         .map_err(|e| format!("HTTP probe recv failed: {e}"))?;
     let resp_str = String::from_utf8_lossy(&resp_buf);
-    if resp_str.starts_with("HTTP/1.") {
+    if resp_str.starts_with("HTTP/1.") && resp_str.contains(" 200") {
         Ok(())
     } else {
         Err(format!("Unexpected probe response: {resp_str}"))

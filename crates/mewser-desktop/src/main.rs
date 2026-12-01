@@ -8,7 +8,7 @@ fn main() {
     {
         eprintln!("Mewser Desktop currently provides native WebKitGTK integration on Linux.");
         eprintln!(
-            "Windows (WebView2) and Android adapters are defined in mewser_desktop::adapter."
+            "Windows (WinUI 3 + WebView2) and Android (Jetpack Compose) frontends are planned roadmap targets."
         );
     }
 }

@@ -11,7 +11,7 @@ use mewser_gateway::ContentBlock;
 use crate::controller::{MasterDnsController, TunnelState};
 use crate::state::{DesktopTransport, HistoryStack, PageState, ReaderPageMetadata, SettingsState};
 
-pub fn normalize_input_url(input: &str) -> String {
+pub fn process_address_input(input: &str, provider: crate::state::SearchProvider) -> String {
     let trimmed = input.trim();
     if trimmed.is_empty() {
         return String::new();
@@ -19,10 +19,134 @@ pub fn normalize_input_url(input: &str) -> String {
     if trimmed.starts_with("mewser:") || trimmed.starts_with("about:") {
         return trimmed.to_string();
     }
-    if !trimmed.starts_with("http://") && !trimmed.starts_with("https://") {
-        format!("https://{trimmed}")
+
+    // Explicit scheme: preserved as specified
+    if let Some(rest) = trimmed.strip_prefix("http://") {
+        return format!("http://{rest}");
+    }
+    if let Some(rest) = trimmed.strip_prefix("https://") {
+        return format!("https://{rest}");
+    }
+
+    // If input contains whitespace, it's definitely an ordinary search query
+    if trimmed.chars().any(|c| c.is_whitespace()) {
+        return provider.build_search_url(trimmed);
+    }
+
+    // Check if it's a domain, IP address, or localhost
+    if is_likely_domain_or_ip(trimmed) {
+        normalize_bare_domain(trimmed)
     } else {
-        trimmed.to_string()
+        provider.build_search_url(trimmed)
+    }
+}
+
+fn normalize_bare_domain(input: &str) -> String {
+    let (host_port, _) = input.split_once('/').unwrap_or((input, ""));
+    let host = host_port
+        .split_once(':')
+        .map(|(h, _)| h)
+        .unwrap_or(host_port);
+    let scheme = if host.eq_ignore_ascii_case("localhost") || host == "127.0.0.1" || host == "::1" {
+        "http"
+    } else {
+        "https"
+    };
+
+    if !input.contains('/') {
+        format!("{scheme}://{input}/")
+    } else {
+        format!("{scheme}://{input}")
+    }
+}
+
+fn is_likely_domain_or_ip(s: &str) -> bool {
+    let (host_port, _) = s.split_once('/').unwrap_or((s, ""));
+    let (host, port_opt) = match host_port.split_once(':') {
+        Some((h, p)) => (h, Some(p)),
+        None => (host_port, None),
+    };
+
+    // If port is present, verify it is numeric
+    if let Some(port_str) = port_opt {
+        if port_str.is_empty() || port_str.parse::<u16>().is_err() {
+            return false;
+        }
+    }
+
+    // Check localhost
+    if host.eq_ignore_ascii_case("localhost") {
+        return true;
+    }
+
+    // Check IPv4
+    if host.parse::<std::net::Ipv4Addr>().is_ok() {
+        return true;
+    }
+
+    // Check IPv6
+    let ipv6_cand = host.trim_matches(|c| c == '[' || c == ']');
+    if ipv6_cand.parse::<std::net::Ipv6Addr>().is_ok() {
+        return true;
+    }
+
+    // Check domain with labels
+    if !host.contains('.') {
+        return false;
+    }
+
+    let labels: Vec<&str> = host.split('.').collect();
+    if labels.len() < 2 {
+        return false;
+    }
+
+    for label in &labels {
+        if label.is_empty() {
+            return false;
+        }
+        if label.starts_with('-') || label.ends_with('-') {
+            return false;
+        }
+        if !label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+            return false;
+        }
+    }
+
+    let tld = labels.last().unwrap();
+    if tld.len() >= 2 && (tld.chars().all(|c| c.is_ascii_alphabetic()) || tld.starts_with("xn--")) {
+        return true;
+    }
+
+    false
+}
+
+pub fn normalize_input_url(input: &str) -> String {
+    process_address_input(input, crate::state::SearchProvider::Google)
+}
+
+pub fn format_tab_title(raw_title: Option<&str>, url: &str) -> String {
+    if let Some(t) = raw_title {
+        let trimmed = t.trim();
+        if !trimmed.is_empty() && trimmed != "Untitled" && trimmed != "about:blank" {
+            return trimmed.to_string();
+        }
+    }
+    let norm = url.trim();
+    if norm.is_empty() || norm == "mewser:home" || norm == "about:blank" {
+        "Mewser Home".to_string()
+    } else if let Ok(parsed) = url::Url::parse(norm) {
+        if let Some(host) = parsed.host_str() {
+            let path = parsed.path();
+            if path.len() > 1 && path != "/" {
+                format!("{host}{path}")
+            } else {
+                host.to_string()
+            }
+        } else {
+            norm.to_string()
+        }
+    } else {
+        norm.to_string()
     }
 }
 
@@ -504,6 +628,201 @@ impl MewserAppModel {
         }
         false
     }
+
+    pub fn move_tab(
+        &mut self,
+        tab_id: u64,
+        new_index: usize,
+        current_active: Option<usize>,
+    ) -> bool {
+        let Some(old_index) = self.tabs.iter().position(|t| t.id == tab_id) else {
+            return false;
+        };
+        let target_index = new_index.min(self.tabs.len().saturating_sub(1));
+        if old_index != target_index {
+            let tab = self.tabs.remove(old_index);
+            self.tabs.insert(target_index, tab);
+        }
+        if let Some(active) = current_active {
+            self.active_tab_index = active.min(self.tabs.len().saturating_sub(1));
+        }
+        true
+    }
+}
+
+fn escape_html(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+fn render_webview_error_html(
+    page_title: &str,
+    heading: &str,
+    summary: &str,
+    detail: Option<&str>,
+    failing_uri: &str,
+    border_color: &str,
+    heading_color: &str,
+) -> String {
+    let escaped_title = escape_html(page_title);
+    let escaped_heading = escape_html(heading);
+    let escaped_summary = escape_html(summary);
+    let escaped_uri = escape_html(failing_uri);
+    let safe_href = if failing_uri.starts_with("http://") || failing_uri.starts_with("https://") {
+        escaped_uri.as_str()
+    } else {
+        "#"
+    };
+    let detail_block = detail
+        .map(str::trim)
+        .filter(|d| !d.is_empty())
+        .map(|d| {
+            let esc = escape_html(d);
+            format!(r#"<p class="detail">{esc}</p>"#)
+        })
+        .unwrap_or_default();
+
+    format!(
+        r##"<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="utf-8">
+    <title>{escaped_title}</title>
+    <style>
+        body {{
+            background-color: #0b0e14;
+            color: #e2e8f0;
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            min-height: 100vh;
+            margin: 0;
+            padding: 24px;
+            box-sizing: border-box;
+        }}
+        .error-card {{
+            background-color: #131822;
+            border: 1px solid {border_color};
+            border-radius: 12px;
+            padding: 28px 32px;
+            max-width: 520px;
+            width: 100%;
+            text-align: center;
+            box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+        }}
+        h2 {{
+            color: {heading_color};
+            margin: 0 0 10px 0;
+            font-size: 20px;
+            font-weight: 600;
+        }}
+        .summary {{
+            color: #cbd5e1;
+            font-size: 14px;
+            line-height: 1.55;
+            margin: 0 0 14px 0;
+        }}
+        .uri {{
+            color: #38bdf8;
+            word-break: break-all;
+            font-family: monospace;
+            font-size: 12.5px;
+            background-color: #0f141d;
+            border: 1px solid #1e293b;
+            border-radius: 6px;
+            padding: 8px 10px;
+            margin: 0 0 12px 0;
+        }}
+        .detail {{
+            color: #94a3b8;
+            font-size: 12.5px;
+            line-height: 1.45;
+            margin: 0 0 20px 0;
+        }}
+        .retry-btn {{
+            display: inline-block;
+            background-color: #2dd4bf;
+            color: #0b0e14;
+            text-decoration: none;
+            font-weight: 600;
+            font-size: 13.5px;
+            padding: 9px 20px;
+            border-radius: 7px;
+        }}
+        .retry-btn:hover {{
+            background-color: #5eead4;
+        }}
+    </style>
+</head>
+<body>
+    <div class="error-card">
+        <h2>{escaped_heading}</h2>
+        <p class="summary">{escaped_summary}</p>
+        <p class="uri">{escaped_uri}</p>
+        {detail_block}
+        <a class="retry-btn" href="{safe_href}">Try Again</a>
+    </div>
+</body>
+</html>"##
+    )
+}
+
+fn classify_webview_load_message(msg: &str) -> (&'static str, &'static str) {
+    if msg.contains("Name or service not known") || msg.contains("Cannot resolve hostname") {
+        (
+            "Site Cannot Be Reached",
+            "The domain name could not be resolved. Check the address or your network connection.",
+        )
+    } else if msg.contains("Connection refused") {
+        (
+            "Connection Refused",
+            "The remote server actively refused the connection.",
+        )
+    } else if msg.contains("timed out") || msg.contains("Timeout") {
+        (
+            "Connection Timed Out",
+            "The server took too long to respond to the request.",
+        )
+    } else {
+        (
+            "Unable to Load Page",
+            "Mewser encountered a network error while loading this address.",
+        )
+    }
+}
+
+fn format_image_placeholder_line(src: &str, alt: Option<&str>) -> Option<String> {
+    const DECORATIVE_TOKENS: [&str; 7] = [
+        "20px-",
+        "16px-",
+        "15px-",
+        "Blue_pencil",
+        "Info_Simple",
+        "Logo_disambig",
+        "Flag_of_",
+    ];
+    if DECORATIVE_TOKENS.iter().any(|tok| src.contains(tok)) {
+        return None;
+    }
+    let alt_text = alt.map(str::trim).unwrap_or("");
+    if alt_text.is_empty()
+        || alt_text.eq_ignore_ascii_case("image")
+        || alt_text.eq_ignore_ascii_case("icon")
+    {
+        return None;
+    }
+    Some(format!("[Image: {alt_text}]\n\n"))
 }
 
 #[cfg(target_os = "linux")]
@@ -516,8 +835,8 @@ pub mod ui {
     use std::cell::{Cell, RefCell};
     use std::rc::Rc;
     use webkit2gtk::{
-        NetworkProxyMode, NetworkProxySettings, WebContext, WebContextExt, WebView, WebViewExt,
-        WebsiteDataManagerExt,
+        DownloadExt, FindControllerExt, NetworkProxyMode, NetworkProxySettings, SettingsExt,
+        URIRequestExt, WebContext, WebContextExt, WebView, WebViewExt, WebsiteDataManagerExt,
     };
 
     use gtk::prelude::PixbufLoaderExt;
@@ -547,12 +866,23 @@ pub mod ui {
 
     const DOC_ICON_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 36 36" width="36" height="36"><path d="M7 3 L21 3 L29 11 L29 33 L7 33 Z" fill="none" stroke="#cbd5e1" stroke-width="2.2" stroke-linejoin="round" /><path d="M21 3 L21 11 L29 11" fill="none" stroke="#cbd5e1" stroke-width="2.2" stroke-linejoin="round" /><line x1="12" y1="18" x2="24" y2="18" stroke="#cbd5e1" stroke-width="2" stroke-linecap="round" /><line x1="12" y1="24" x2="24" y2="24" stroke="#cbd5e1" stroke-width="2" stroke-linecap="round" /></svg>"##;
 
-    fn create_svg_image(svg_data: &str, width: i32, height: i32) -> Option<gtk::Image> {
-        let loader = gtk::gdk_pixbuf::PixbufLoader::with_type("svg").ok()?;
+    const APP_ICON_PNG: &[u8] = include_bytes!("../../../packaging/desktop/mewser-desktop.png");
+
+    fn create_pixbuf_from_bytes(
+        image_type: &str,
+        data: &[u8],
+        width: i32,
+        height: i32,
+    ) -> Option<gtk::gdk_pixbuf::Pixbuf> {
+        let loader = gtk::gdk_pixbuf::PixbufLoader::with_type(image_type).ok()?;
         loader.set_size(width, height);
-        loader.write(svg_data.as_bytes()).ok()?;
+        loader.write(data).ok()?;
         let _ = loader.close();
-        let pixbuf = loader.pixbuf()?;
+        loader.pixbuf()
+    }
+
+    fn create_svg_image(svg_data: &str, width: i32, height: i32) -> Option<gtk::Image> {
+        let pixbuf = create_pixbuf_from_bytes("svg", svg_data.as_bytes(), width, height)?;
         Some(gtk::Image::from_pixbuf(Some(&pixbuf)))
     }
 
@@ -574,15 +904,20 @@ pub mod ui {
         ) {
             Ok(cfg) => match PolicyProxy::start(cfg) {
                 Ok(h) => {
-                    let proxy_uri = format!("http://{}", h.bound_addr());
-                    let mut proxy_settings = NetworkProxySettings::new(Some(&proxy_uri), &[]);
                     if let Some(context) = WebContext::default() {
                         if let Some(manager) = context.website_data_manager() {
-                            manager.set_network_proxy_settings(
-                                NetworkProxyMode::Custom,
-                                Some(&mut proxy_settings),
-                            );
+                            manager.set_network_proxy_settings(NetworkProxyMode::Default, None);
                         }
+                        context.connect_download_started(|_ctx, download| {
+                            download.connect_decide_destination(|download, suggested_filename| {
+                                let download_dir =
+                                    glib::user_special_dir(glib::UserDirectory::Downloads)
+                                        .unwrap_or_else(glib::home_dir);
+                                let target = download_dir.join(suggested_filename);
+                                download.set_destination(&format!("file://{}", target.display()));
+                                true
+                            });
+                        });
                     }
                     Some(Arc::new(h))
                 }
@@ -603,6 +938,9 @@ pub mod ui {
         // 3. Create Main Window
         let window = gtk::Window::new(gtk::WindowType::Toplevel);
         window.set_title("Mewser Web Browser");
+        if let Some(icon_pixbuf) = create_pixbuf_from_bytes("png", APP_ICON_PNG, 64, 64) {
+            window.set_icon(Some(&icon_pixbuf));
+        }
         if let Ok(ref s) = std::env::var("MEWSER_CAPTURE_SCREENSHOT") {
             if s == "09_compact_window"
                 || s == "25_polished_compact_window"
@@ -634,30 +972,26 @@ pub mod ui {
         // Navigation cluster: Back, Forward, Reload, Home
         let nav_box = gtk::Box::new(gtk::Orientation::Horizontal, 2);
 
-        let back_btn = gtk::Button::with_label("◀");
-        back_btn.set_tooltip_text(Some("Back"));
+        let back_btn = symbolic_button("go-previous-symbolic", "Back");
         back_btn.style_context().add_class("nav-btn");
         nav_box.pack_start(&back_btn, false, false, 0);
 
-        let fwd_btn = gtk::Button::with_label("▶");
-        fwd_btn.set_tooltip_text(Some("Forward"));
+        let fwd_btn = symbolic_button("go-next-symbolic", "Forward");
         fwd_btn.style_context().add_class("nav-btn");
         nav_box.pack_start(&fwd_btn, false, false, 0);
 
-        let reload_btn = gtk::Button::with_label("↻");
-        reload_btn.set_tooltip_text(Some("Reload"));
+        let reload_btn = symbolic_button("view-refresh-symbolic", "Reload");
         reload_btn.style_context().add_class("nav-btn");
         nav_box.pack_start(&reload_btn, false, false, 0);
 
-        let home_btn = gtk::Button::with_label("⌂");
-        home_btn.set_tooltip_text(Some("Home (New Tab)"));
+        let home_btn = symbolic_button("go-home-symbolic", "Home (New Tab)");
         home_btn.style_context().add_class("nav-btn");
         home_btn.set_no_show_all(true);
         nav_box.pack_start(&home_btn, false, false, 0);
 
         header_bar.pack_start(&nav_box);
 
-        // Mode Segmented Switcher: [ 🌐 Web | 📄 Text ]
+        // Mode Segmented Switcher: [ Web | Text ]
         let mode_segmented_box = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         mode_segmented_box
             .style_context()
@@ -700,24 +1034,31 @@ pub mod ui {
         address_entry.set_widget_name("main_address_entry");
         address_box.pack_start(&address_entry, true, true, 0);
 
-        let star_lbl = gtk::Label::new(Some("☆"));
-        star_lbl.style_context().add_class("address-badge");
-        address_box.pack_start(&star_lbl, false, false, 2);
+        let star_btn = gtk::Button::with_label("☆");
+        star_btn.set_relief(gtk::ReliefStyle::None);
+        star_btn.set_tooltip_text(Some("Bookmark this page"));
+        star_btn.style_context().add_class("address-badge-btn");
+        address_box.pack_start(&star_btn, false, false, 0);
 
-        let go_btn = gtk::Button::with_label("➔");
-        go_btn.set_tooltip_text(Some("Go to URL"));
+        let go_btn = symbolic_button("go-next-symbolic", "Go to URL");
         go_btn.style_context().add_class("nav-btn");
         address_box.pack_start(&go_btn, false, false, 0);
 
         header_bar.set_custom_title(Some(&address_box));
 
-        // MasterDNS Connection Indicator Pill
-        let tunnel_pill_box = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        // MasterDNS Connection Indicator Pill (clickable diagnostics popover + Connect/Disconnect)
+        let tunnel_pill_box = gtk::Box::new(gtk::Orientation::Horizontal, 4);
         tunnel_pill_box.style_context().add_class("tunnel-pill");
 
+        let tunnel_info_btn = gtk::Button::new();
+        tunnel_info_btn.set_relief(gtk::ReliefStyle::None);
+        tunnel_info_btn.style_context().add_class("tunnel-info-btn");
+        tunnel_info_btn.set_tooltip_text(Some("Click for MasterDNS tunnel diagnostics & logs"));
+
+        let tunnel_info_inner = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         let status_dot_lbl = gtk::Label::new(None);
         status_dot_lbl.set_markup("<span foreground=\"#ef4444\">●</span>");
-        tunnel_pill_box.pack_start(&status_dot_lbl, false, false, 0);
+        tunnel_info_inner.pack_start(&status_dot_lbl, false, false, 0);
 
         let status_text_lbl = gtk::Label::new(Some("Disconnected"));
         status_text_lbl.set_ellipsize(gtk::pango::EllipsizeMode::End);
@@ -725,7 +1066,10 @@ pub mod ui {
             .style_context()
             .add_class("tunnel-status-text");
         status_text_lbl.set_no_show_all(true);
-        tunnel_pill_box.pack_start(&status_text_lbl, false, false, 0);
+        tunnel_info_inner.pack_start(&status_text_lbl, false, false, 0);
+
+        tunnel_info_btn.add(&tunnel_info_inner);
+        tunnel_pill_box.pack_start(&tunnel_info_btn, false, false, 0);
 
         let tunnel_action_btn = gtk::Button::with_label("Connect");
         tunnel_action_btn
@@ -733,24 +1077,194 @@ pub mod ui {
             .add_class("tunnel-pill-btn");
         tunnel_pill_box.pack_start(&tunnel_action_btn, false, false, 0);
 
-        let tunnel_arrow_lbl = gtk::Label::new(Some("➔"));
-        tunnel_arrow_lbl.style_context().add_class("address-badge");
-        tunnel_arrow_lbl.set_no_show_all(true);
-        tunnel_pill_box.pack_start(&tunnel_arrow_lbl, false, false, 0);
-
         header_bar.pack_end(&tunnel_pill_box);
 
+        // Tunnel Status & Diagnostics Popover
+        {
+            let popover = gtk::Popover::new(Some(&tunnel_info_btn));
+            popover.style_context().add_class("reader-popover");
+            popover.set_position(gtk::PositionType::Bottom);
+
+            let pop_vbox = gtk::Box::new(gtk::Orientation::Vertical, 8);
+            pop_vbox.set_margin_start(12);
+            pop_vbox.set_margin_end(12);
+            pop_vbox.set_margin_top(10);
+            pop_vbox.set_margin_bottom(10);
+            pop_vbox.set_size_request(360, -1);
+
+            let pop_title = gtk::Label::new(Some("MasterDNS Tunnel Diagnostics"));
+            pop_title.style_context().add_class("reader-popover-title");
+            pop_title.set_halign(gtk::Align::Start);
+            pop_vbox.pack_start(&pop_title, false, false, 0);
+
+            let grid = gtk::Grid::new();
+            grid.set_column_spacing(12);
+            grid.set_row_spacing(5);
+
+            let add_diag_row = |r: i32, key: &str| -> gtk::Label {
+                let k = gtk::Label::new(Some(key));
+                k.style_context().add_class("reader-popover-label");
+                k.set_halign(gtk::Align::Start);
+                let v = gtk::Label::new(Some("-"));
+                v.style_context().add_class("reader-popover-val");
+                v.set_halign(gtk::Align::Start);
+                v.set_line_wrap(true);
+                v.set_max_width_chars(38);
+                grid.attach(&k, 0, r, 1, 1);
+                grid.attach(&v, 1, r, 1, 1);
+                v
+            };
+
+            let val_prof = add_diag_row(0, "Profile:");
+            let val_stage = add_diag_row(1, "Tunnel Stage:");
+            let val_socks = add_diag_row(2, "SOCKS5 Proxy:");
+            let val_gw = add_diag_row(3, "Gateway Health:");
+            let val_auth = add_diag_row(4, "Gateway Auth:");
+            pop_vbox.pack_start(&grid, false, false, 0);
+
+            let err_lbl = gtk::Label::new(None);
+            err_lbl.set_halign(gtk::Align::Start);
+            err_lbl.set_line_wrap(true);
+            err_lbl.set_max_width_chars(46);
+            err_lbl.set_no_show_all(true);
+            pop_vbox.pack_start(&err_lbl, false, false, 0);
+
+            let log_hdr = gtk::Label::new(Some("Recent Tunnel Logs (sanitized):"));
+            log_hdr.style_context().add_class("reader-popover-label");
+            log_hdr.set_halign(gtk::Align::Start);
+            pop_vbox.pack_start(&log_hdr, false, false, 0);
+
+            let log_scroll = gtk::ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
+            log_scroll.set_policy(gtk::PolicyType::Automatic, gtk::PolicyType::Automatic);
+            log_scroll.set_size_request(-1, 110);
+            let log_tv = gtk::TextView::new();
+            log_tv.set_editable(false);
+            log_tv.set_cursor_visible(false);
+            log_tv.set_wrap_mode(gtk::WrapMode::WordChar);
+            log_tv.style_context().add_class("res-editor");
+            log_scroll.add(&log_tv);
+            pop_vbox.pack_start(&log_scroll, false, false, 0);
+
+            popover.add(&pop_vbox);
+
+            let ctrl_pop = Arc::clone(&controller);
+            let model_pop = Arc::clone(&app_model);
+            let pop_c = popover.clone();
+            tunnel_info_btn.connect_clicked(move |_| {
+                let st = ctrl_pop.state();
+                let logs = ctrl_pop.recent_logs();
+                let (prof_name, transport, has_tok) = {
+                    let m = model_pop.lock().unwrap();
+                    let pname = m
+                        .settings
+                        .profile_store
+                        .selected_profile()
+                        .map(|p| p.name.clone())
+                        .unwrap_or_else(|| "None".to_string());
+                    let tok_ok = !m.settings.effective_gateway_token().0.is_empty();
+                    (pname, m.settings.transport, tok_ok)
+                };
+
+                val_prof.set_text(&prof_name);
+                val_auth.set_text(if has_tok {
+                    "Configured"
+                } else {
+                    "Missing token"
+                });
+
+                match st {
+                    TunnelState::Connected { endpoint, .. } => {
+                        val_stage.set_text("Connected (Session Active)");
+                        val_socks.set_text(&endpoint.to_string());
+                        val_gw.set_text(if transport == DesktopTransport::Socks5 {
+                            "Verified (HTTP 200 /health)"
+                        } else {
+                            "Fixed TCP Configured"
+                        });
+                        err_lbl.hide();
+                    }
+                    TunnelState::Socks5Ready { endpoint, .. } => {
+                        val_stage.set_text("SOCKS5 Listening (Tunnel Ready)");
+                        val_socks.set_text(&endpoint.to_string());
+                        val_gw.set_text("Unverified (/health probe timed out)");
+                        err_lbl.hide();
+                    }
+                    TunnelState::Starting { .. } => {
+                        val_stage.set_text("Starting MasterDNS Client...");
+                        val_socks.set_text("Pending");
+                        val_gw.set_text("Pending");
+                        err_lbl.hide();
+                    }
+                    TunnelState::ResolverTesting {
+                        completed, total, ..
+                    } => {
+                        val_stage.set_text(&format!("Testing DNS Resolvers ({completed}/{total})"));
+                        val_socks.set_text("Pending");
+                        val_gw.set_text("Pending");
+                        err_lbl.hide();
+                    }
+                    TunnelState::SessionInitializing { .. } => {
+                        val_stage.set_text("Initializing Tunnel Session...");
+                        val_socks.set_text("Pending");
+                        val_gw.set_text("Pending");
+                        err_lbl.hide();
+                    }
+                    TunnelState::Reconnecting {
+                        attempt,
+                        max_attempts,
+                        ..
+                    } => {
+                        val_stage.set_text(&format!("Reconnecting ({attempt}/{max_attempts})"));
+                        val_socks.set_text("Rebinding...");
+                        val_gw.set_text("Pending");
+                        err_lbl.hide();
+                    }
+                    TunnelState::Stopping { .. } => {
+                        val_stage.set_text("Disconnecting...");
+                        val_socks.set_text("Closing");
+                        val_gw.set_text("Closing");
+                        err_lbl.hide();
+                    }
+                    TunnelState::Failed(ref msg) => {
+                        val_stage.set_text("Failed");
+                        val_socks.set_text("Offline");
+                        val_gw.set_text("Unreachable");
+                        err_lbl.set_markup(&format!(
+                            "<span foreground=\"#f87171\" font_size=\"8.5pt\"><b>Error:</b> {}</span>",
+                            glib::markup_escape_text(msg)
+                        ));
+                        err_lbl.show();
+                    }
+                    TunnelState::Disconnected => {
+                        val_stage.set_text("Disconnected");
+                        val_socks.set_text("Offline");
+                        val_gw.set_text("Not checked");
+                        err_lbl.hide();
+                    }
+                }
+
+                if let Some(buf) = log_tv.buffer() {
+                    if logs.is_empty() {
+                        buf.set_text("No recent MasterDNS log lines.");
+                    } else {
+                        let start = logs.len().saturating_sub(12);
+                        buf.set_text(&logs[start..].join("\n"));
+                    }
+                }
+                pop_c.show_all();
+                if matches!(st, TunnelState::Failed(_)) {
+                    err_lbl.show();
+                } else {
+                    err_lbl.hide();
+                }
+                pop_c.popup();
+            });
+        }
+
         // Settings Button
-        let settings_btn = gtk::Button::with_label("⚙");
-        settings_btn.set_tooltip_text(Some("Settings & Preferences"));
+        let settings_btn = symbolic_button("emblem-system-symbolic", "Settings & Preferences");
         settings_btn.style_context().add_class("nav-btn");
         header_bar.pack_end(&settings_btn);
-
-        // New Tab Button
-        let new_tab_btn = gtk::Button::with_label("+");
-        new_tab_btn.set_tooltip_text(Some("New Tab"));
-        new_tab_btn.style_context().add_class("nav-btn");
-        header_bar.pack_end(&new_tab_btn);
 
         if std::env::var("MEWSER_CAPTURE_SCREENSHOT")
             .map(|s| {
@@ -765,7 +1279,6 @@ pub mod ui {
             header_bar.style_context().add_class("compact");
             home_btn.hide();
             status_text_lbl.hide();
-            tunnel_arrow_lbl.hide();
             mode_segmented_box.style_context().add_class("compact");
             tunnel_pill_box.style_context().add_class("compact");
         }
@@ -775,7 +1288,6 @@ pub mod ui {
         let home_btn_resp = home_btn.clone();
         let mode_seg_resp = mode_segmented_box.clone();
         let status_text_resp = status_text_lbl.clone();
-        let tunnel_arrow_resp = tunnel_arrow_lbl.clone();
         let tunnel_action_resp = tunnel_action_btn.clone();
         let tunnel_pill_resp = tunnel_pill_box.clone();
         window.connect_size_allocate(move |_, alloc| {
@@ -783,7 +1295,6 @@ pub mod ui {
                 header_bar_resp.style_context().add_class("compact");
                 home_btn_resp.hide();
                 status_text_resp.hide();
-                tunnel_arrow_resp.hide();
                 tunnel_action_resp.show();
                 mode_seg_resp.show();
                 mode_seg_resp.style_context().add_class("compact");
@@ -792,7 +1303,6 @@ pub mod ui {
                 header_bar_resp.style_context().remove_class("compact");
                 home_btn_resp.show();
                 status_text_resp.show();
-                tunnel_arrow_resp.show();
                 tunnel_action_resp.show();
                 mode_seg_resp.show();
                 mode_seg_resp.style_context().remove_class("compact");
@@ -800,18 +1310,56 @@ pub mod ui {
             }
         });
 
-        // 5. Slim Accent Progress Bar
+        // 5. Find in Page Bar
+        let find_box = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        find_box.style_context().add_class("find-bar-box");
+        find_box.set_no_show_all(true);
+        find_box.hide();
+
+        let find_icon = gtk::Label::new(Some("🔍"));
+        find_icon.style_context().add_class("address-badge");
+        find_box.pack_start(&find_icon, false, false, 2);
+
+        let find_entry = gtk::Entry::new();
+        find_entry.set_placeholder_text(Some("Find in page (Esc to close)..."));
+        find_entry.set_width_chars(22);
+        find_entry.style_context().add_class("find-entry");
+        find_box.pack_start(&find_entry, false, false, 0);
+
+        let find_prev_btn = symbolic_button("go-up-symbolic", "Previous match (Shift+Enter)");
+        find_prev_btn.style_context().add_class("btn-card-action");
+        find_box.pack_start(&find_prev_btn, false, false, 0);
+
+        let find_next_btn = symbolic_button("go-down-symbolic", "Next match (Enter)");
+        find_next_btn.style_context().add_class("btn-card-action");
+        find_box.pack_start(&find_next_btn, false, false, 0);
+
+        let find_close_btn = symbolic_button("window-close-symbolic", "Close find bar (Esc)");
+        find_close_btn.style_context().add_class("btn-card-action");
+        find_box.pack_start(&find_close_btn, false, false, 0);
+
+        main_vbox.pack_start(&find_box, false, false, 0);
+
+        // 6. Accent Progress Bar
         let progress_bar = gtk::ProgressBar::new();
         progress_bar.set_fraction(0.0);
-        main_vbox.pack_start(&progress_bar, false, false, 0);
+        progress_bar.set_no_show_all(true);
         progress_bar.hide();
+        main_vbox.pack_start(&progress_bar, false, false, 0);
 
-        // 6. Notebook for Tabs
+        // 7. Notebook for Tabs + native '+' New Tab action widget
         let notebook = gtk::Notebook::new();
         notebook.set_scrollable(true);
         notebook.set_show_tabs(true);
         notebook.set_show_border(false);
         notebook.set_vexpand(true);
+
+        let new_tab_btn = symbolic_button("list-add-symbolic", "New Tab");
+        new_tab_btn.set_relief(gtk::ReliefStyle::None);
+        new_tab_btn.style_context().add_class("tab-new-btn");
+        new_tab_btn.show();
+        notebook.set_action_widget(&new_tab_btn, gtk::PackType::End);
+
         main_vbox.pack_start(&notebook, true, true, 0);
 
         // Forward-declared home view updater channel or ref
@@ -848,9 +1396,12 @@ pub mod ui {
             let app_model_for_timer = Arc::clone(&app_model);
             let status_dot_clone = status_dot_lbl.clone();
             let status_text_clone = status_text_lbl.clone();
+            let tunnel_info_btn_clone = tunnel_info_btn.clone();
             let tunnel_action_clone = tunnel_action_btn.clone();
             let home_status_lbls_clone = Rc::clone(&home_status_lbls);
             let home_action_btns_clone = Rc::clone(&home_action_btns);
+            let proxy_handle_for_timer = proxy_handle.clone();
+            let is_proxy_custom_active = Rc::new(RefCell::new(false));
 
             glib::timeout_add_local(Duration::from_millis(500), move || {
                 let state = controller_for_timer.state();
@@ -870,7 +1421,7 @@ pub mod ui {
                     .map(|p| p.name.clone())
                     .unwrap_or_else(|| "Selected Profile".to_string());
 
-                let (dot_markup, text_str, action_str, sensitive) = match state {
+                let (dot_markup, text_str, tooltip_detail, action_str, sensitive) = match state {
                     TunnelState::Connected {
                         ref profile_id,
                         ref profile_name,
@@ -896,12 +1447,30 @@ pub mod ui {
                             "Disconnect".to_string()
                         };
 
-                        (
-                            "<span foreground=\"#10b981\">●</span>",
-                            format!("{profile_name} ({})", endpoint.port()),
-                            action,
-                            true,
-                        )
+                        let has_gw_token = !app_model_for_timer
+                            .lock()
+                            .unwrap()
+                            .settings
+                            .effective_gateway_token()
+                            .0
+                            .is_empty();
+                        if has_gw_token {
+                            (
+                                "<span foreground=\"#10b981\">●</span>",
+                                "Resilient Ready".to_string(),
+                                format!("{profile_name} · Resilient Text Ready"),
+                                action,
+                                true,
+                            )
+                        } else {
+                            (
+                                "<span foreground=\"#f59e0b\">●</span>",
+                                "Tunnel Ready".to_string(),
+                                format!("{profile_name} · Tunnel Ready (Auth Missing)"),
+                                action,
+                                true,
+                            )
+                        }
                     }
                     TunnelState::Socks5Ready {
                         ref profile_id,
@@ -930,7 +1499,8 @@ pub mod ui {
 
                         (
                             "<span foreground=\"#38bdf8\">●</span>",
-                            format!("{profile_name} ({}) · Unverified", endpoint.port()),
+                            "Tunnel Ready".to_string(),
+                            format!("{profile_name} · Tunnel Ready"),
                             action,
                             true,
                         )
@@ -938,6 +1508,7 @@ pub mod ui {
                     TunnelState::Starting { .. } => (
                         "<span foreground=\"#f59e0b\">●</span>",
                         "Starting...".to_string(),
+                        "Starting MasterDNS client...".to_string(),
                         "Starting...".to_string(),
                         false,
                     ),
@@ -945,13 +1516,15 @@ pub mod ui {
                         completed, total, ..
                     } => (
                         "<span foreground=\"#f59e0b\">●</span>",
+                        format!("Resolvers ({completed}/{total})"),
                         format!("Testing Resolvers ({completed}/{total})"),
                         "Testing...".to_string(),
                         false,
                     ),
                     TunnelState::SessionInitializing { .. } => (
                         "<span foreground=\"#f59e0b\">●</span>",
-                        "Initializing Session...".to_string(),
+                        "Connecting...".to_string(),
+                        "Initializing MasterDNS session...".to_string(),
                         "Connecting...".to_string(),
                         false,
                     ),
@@ -961,6 +1534,7 @@ pub mod ui {
                         ..
                     } => (
                         "<span foreground=\"#f59e0b\">●</span>",
+                        format!("Retry ({attempt}/{max_attempts})"),
                         format!("Reconnecting ({attempt}/{max_attempts})"),
                         "Cancel".to_string(),
                         true,
@@ -968,6 +1542,7 @@ pub mod ui {
                     TunnelState::Stopping { .. } => (
                         "<span foreground=\"#f59e0b\">●</span>",
                         "Disconnecting...".to_string(),
+                        "Stopping MasterDNS session...".to_string(),
                         "Stopping...".to_string(),
                         false,
                     ),
@@ -978,6 +1553,7 @@ pub mod ui {
                         (
                             "<span foreground=\"#ef4444\">●</span>",
                             "Connection Failed".to_string(),
+                            "MasterDNS connection failed".to_string(),
                             "Retry".to_string(),
                             true,
                         )
@@ -989,6 +1565,7 @@ pub mod ui {
                         (
                             "<span foreground=\"#ef4444\">●</span>",
                             "Disconnected".to_string(),
+                            "MasterDNS disconnected".to_string(),
                             "Connect".to_string(),
                             true,
                         )
@@ -996,18 +1573,47 @@ pub mod ui {
                 };
 
                 status_dot_clone.set_markup(dot_markup);
-                status_dot_clone.set_tooltip_text(Some(&format!("MasterDNS: {text_str}")));
+                status_dot_clone.set_tooltip_text(Some(&tooltip_detail));
+                tunnel_info_btn_clone.set_tooltip_text(Some(&format!(
+                    "{tooltip_detail}\nClick for MasterDNS tunnel diagnostics & logs"
+                )));
                 status_text_clone.set_text(&text_str);
                 tunnel_action_clone.set_label(&action_str);
                 tunnel_action_clone.set_sensitive(sensitive);
 
                 // Update any open home views
                 for lbl in home_status_lbls_clone.borrow().iter() {
-                    lbl.set_markup(&format!("{dot_markup} {text_str}"));
+                    lbl.set_markup(&format!("{dot_markup} {tooltip_detail}"));
                 }
                 for btn in home_action_btns_clone.borrow().iter() {
                     btn.set_label(&action_str);
                     btn.set_sensitive(sensitive);
+                }
+
+                // Synchronize WebKit proxy settings with active tunnel connectivity
+                let should_enable_proxy = matches!(
+                    state,
+                    TunnelState::Connected { .. } | TunnelState::Socks5Ready { .. }
+                );
+                if should_enable_proxy != *is_proxy_custom_active.borrow() {
+                    *is_proxy_custom_active.borrow_mut() = should_enable_proxy;
+                    if let Some(context) = WebContext::default() {
+                        if let Some(manager) = context.website_data_manager() {
+                            if should_enable_proxy {
+                                if let Some(ref ph) = proxy_handle_for_timer {
+                                    let proxy_uri = format!("http://{}", ph.bound_addr());
+                                    let mut proxy_settings =
+                                        NetworkProxySettings::new(Some(&proxy_uri), &[]);
+                                    manager.set_network_proxy_settings(
+                                        NetworkProxyMode::Custom,
+                                        Some(&mut proxy_settings),
+                                    );
+                                }
+                            } else {
+                                manager.set_network_proxy_settings(NetworkProxyMode::Default, None);
+                            }
+                        }
+                    }
                 }
 
                 glib::ControlFlow::Continue
@@ -1105,15 +1711,11 @@ pub mod ui {
                             }
                         });
                     }
-                    TunnelState::Reconnecting { .. } => {
-                        let ctrl = Arc::clone(&controller_for_toggle);
-                        let dyn_ep = Arc::clone(&dynamic_socks5_for_toggle);
-                        thread::spawn(move || {
-                            let _ = ctrl.disconnect();
-                            if let Ok(mut g) = dyn_ep.write() {
-                                *g = None;
-                            }
-                        });
+                    TunnelState::Starting { .. }
+                    | TunnelState::ResolverTesting { .. }
+                    | TunnelState::SessionInitializing { .. }
+                    | TunnelState::Reconnecting { .. } => {
+                        // Connection already in progress; ignore duplicate clicks
                     }
                     _ => {
                         let ctrl = Arc::clone(&controller_for_toggle);
@@ -1167,6 +1769,174 @@ pub mod ui {
             });
         }
 
+        // Bookmarks star button wiring & synchronization
+        let update_star_btn = {
+            let app_model_c = Arc::clone(&app_model);
+            let star_btn_c = star_btn.clone();
+            move |current_url: &str| {
+                let bookmarked = app_model_c
+                    .lock()
+                    .unwrap()
+                    .settings
+                    .is_bookmarked(current_url);
+                if bookmarked {
+                    star_btn_c.set_label("★");
+                    star_btn_c.style_context().add_class("bookmarked");
+                    star_btn_c.set_tooltip_text(Some("Bookmarked! Click to remove"));
+                } else {
+                    star_btn_c.set_label("☆");
+                    star_btn_c.style_context().remove_class("bookmarked");
+                    star_btn_c.set_tooltip_text(Some("Bookmark this page"));
+                }
+            }
+        };
+
+        {
+            let app_model_for_star = Arc::clone(&app_model);
+            let address_entry_for_star = address_entry.clone();
+            let star_btn_clone = star_btn.clone();
+            star_btn.connect_clicked(move |_| {
+                let url = address_entry_for_star.text();
+                let trimmed = url.trim();
+                if trimmed.is_empty() || trimmed == "mewser:home" || trimmed == "about:blank" {
+                    return;
+                }
+                let mut m = app_model_for_star.lock().unwrap();
+                let active_idx = m.active_tab_index;
+                let cur_title = m
+                    .tabs
+                    .get(active_idx)
+                    .map(|t| t.title.clone())
+                    .unwrap_or_default();
+                let is_now_bookmarked = m.settings.toggle_bookmark(&cur_title, trimmed);
+                let _ = m.settings.save_persistent();
+                if is_now_bookmarked {
+                    star_btn_clone.set_label("★");
+                    star_btn_clone.style_context().add_class("bookmarked");
+                    star_btn_clone.set_tooltip_text(Some("Bookmarked! Click to remove"));
+                } else {
+                    star_btn_clone.set_label("☆");
+                    star_btn_clone.style_context().remove_class("bookmarked");
+                    star_btn_clone.set_tooltip_text(Some("Bookmark this page"));
+                }
+            });
+        }
+
+        // Find in Page controller and handlers
+        let get_active_webview = {
+            let notebook_clone = notebook.clone();
+            move || -> Option<WebView> {
+                let page_num = notebook_clone.current_page()?;
+                let tab_widget = notebook_clone.nth_page(Some(page_num))?;
+                let tab_box = tab_widget.downcast::<gtk::Box>().ok()?;
+                let stack = tab_box
+                    .children()
+                    .first()?
+                    .clone()
+                    .downcast::<gtk::Stack>()
+                    .ok()?;
+                let wv_widget = stack.child_by_name("standard_web")?;
+                wv_widget.downcast::<WebView>().ok()
+            }
+        };
+
+        {
+            let get_wv = get_active_webview.clone();
+            find_entry.connect_changed(move |entry| {
+                if let Some(wv) = get_wv() {
+                    let text = entry.text();
+                    if let Some(fc) = wv.find_controller() {
+                        if text.is_empty() {
+                            fc.search_finish();
+                        } else {
+                            fc.search(
+                                &text,
+                                (webkit2gtk::FindOptions::CASE_INSENSITIVE
+                                    | webkit2gtk::FindOptions::WRAP_AROUND)
+                                    .bits(),
+                                100,
+                            );
+                        }
+                    }
+                }
+            });
+        }
+
+        {
+            let get_wv = get_active_webview.clone();
+            let find_next_action = move || {
+                if let Some(wv) = get_wv() {
+                    if let Some(fc) = wv.find_controller() {
+                        fc.search_next();
+                    }
+                }
+            };
+            let fna_clone = find_next_action.clone();
+            find_next_btn.connect_clicked(move |_| {
+                fna_clone();
+            });
+            find_entry.connect_activate(move |_| {
+                find_next_action();
+            });
+        }
+
+        {
+            let get_wv = get_active_webview.clone();
+            find_prev_btn.connect_clicked(move |_| {
+                if let Some(wv) = get_wv() {
+                    if let Some(fc) = wv.find_controller() {
+                        fc.search_previous();
+                    }
+                }
+            });
+        }
+
+        {
+            let get_wv = get_active_webview.clone();
+            let fb_c = find_box.clone();
+            find_close_btn.connect_clicked(move |_| {
+                if let Some(wv) = get_wv() {
+                    if let Some(fc) = wv.find_controller() {
+                        fc.search_finish();
+                    }
+                }
+                fb_c.hide();
+            });
+        }
+
+        // Global shortcuts: Ctrl+F (Find), Escape (Close Find)
+        {
+            let fb_for_key = find_box.clone();
+            let find_entry_for_key = find_entry.clone();
+            let get_wv_for_key = get_active_webview.clone();
+            window.connect_key_press_event(move |_, key| {
+                let keyval = key.keyval();
+                let state = key.state();
+                if state.contains(gdk::ModifierType::CONTROL_MASK)
+                    && (keyval == gdk::keys::constants::f || keyval == gdk::keys::constants::F)
+                {
+                    fb_for_key.show();
+                    find_entry_for_key.grab_focus();
+                    return glib::Propagation::Stop;
+                }
+                if keyval == gdk::keys::constants::Escape && fb_for_key.is_visible() {
+                    if let Some(wv) = get_wv_for_key() {
+                        if let Some(fc) = wv.find_controller() {
+                            fc.search_finish();
+                        }
+                    }
+                    fb_for_key.hide();
+                    return glib::Propagation::Stop;
+                }
+                glib::Propagation::Proceed
+            });
+        }
+
+        // Recursive tab addition reference for Open Link in New Tab
+        type AddTabCell = Rc<RefCell<Option<Rc<dyn Fn(&str) -> u32>>>>;
+        let add_tab_cell: AddTabCell = Rc::new(RefCell::new(None));
+        let add_tab_cell_for_tabs = Rc::clone(&add_tab_cell);
+
         // Helper to add a tab widget
         let proxy_handle_for_tabs = proxy_handle.clone();
         let add_tab_widget = {
@@ -1181,11 +1951,30 @@ pub mod ui {
             let trigger_tunnel_toggle = trigger_tunnel_toggle.clone();
             let web_mode_btn_clone = web_mode_btn.clone();
             let text_mode_btn_clone = text_mode_btn.clone();
+            let update_star_btn_clone = update_star_btn.clone();
 
             move |initial_url: &str| {
+                let is_first_tab = notebook_clone.n_pages() == 0;
+                let tab_id = if is_first_tab {
+                    let mut m = app_model_clone.lock().unwrap();
+                    if let Some(t) = m.tabs.get_mut(0) {
+                        t.url = initial_url.to_string();
+                        t.title = format_tab_title(None, initial_url);
+                        t.id
+                    } else {
+                        let idx = m.add_tab(initial_url.to_string());
+                        m.tabs[idx].id
+                    }
+                } else {
+                    let mut m = app_model_clone.lock().unwrap();
+                    let idx = m.add_tab(initial_url.to_string());
+                    m.tabs[idx].id
+                };
+
                 let proxy_handle_for_event = proxy_handle_for_tabs.clone();
                 let proxy_handle_for_fail = proxy_handle_for_tabs.clone();
                 let tab_box = gtk::Box::new(gtk::Orientation::Vertical, 0);
+                tab_box.set_widget_name(&format!("mewser_tab_{tab_id}"));
 
                 let stack = gtk::Stack::new();
                 stack.set_vexpand(true);
@@ -1194,12 +1983,28 @@ pub mod ui {
                 // 2. Standard Web: WebKitGTK WebView ("standard_web")
                 let webview = WebView::new();
                 webview.set_vexpand(true);
-                stack.add_named(&webview, "standard_web");
+                if let Some(ws) = WebViewExt::settings(&webview) {
+                    ws.set_enable_developer_extras(true);
+                }
+
+                // Open Link in New Tab / Window support
+                {
+                    let add_tab_c = Rc::clone(&add_tab_cell_for_tabs);
+                    webview.connect_create(move |_wv, nav_action| {
+                        if let Some(req) = nav_action.request() {
+                            if let Some(uri) = req.uri() {
+                                if let Some(ref f) = *add_tab_c.borrow() {
+                                    f(&uri);
+                                }
+                            }
+                        }
+                        None
+                    });
+                }
 
                 // 3. Resilient Text: Scrolled Reader View ("resilient_text")
                 let (reader_scroll, reader_title, reader_meta, reader_text) =
                     create_reader_view(&app_model_clone);
-                stack.add_named(&reader_scroll, "resilient_text");
 
                 // 1. Home View ("home")
                 let on_open_mode = {
@@ -1212,6 +2017,9 @@ pub mod ui {
                     let r_title = reader_title.clone();
                     let r_meta = reader_meta.clone();
                     let r_text = reader_text.clone();
+                    let notebook_m = notebook_clone.clone();
+                    let tab_box_m = tab_box.clone();
+                    let pb_m = progress_bar_clone.clone();
 
                     move |mode: BrowsingMode| {
                         app_model_m.lock().unwrap().settings.active_mode = mode;
@@ -1235,6 +2043,7 @@ pub mod ui {
                                 address_entry_m.set_text(&url);
                             }
                             let cur_tab_idx = app_model_m.lock().unwrap().active_tab_index;
+                            let title_lbl = get_tab_title_label(&notebook_m, &tab_box_m);
                             load_resilient_text(
                                 &r_title,
                                 &r_meta,
@@ -1242,6 +2051,8 @@ pub mod ui {
                                 &url,
                                 &app_model_m,
                                 cur_tab_idx,
+                                title_lbl,
+                                Some(pb_m.clone()),
                             );
                         }
                     }
@@ -1259,61 +2070,117 @@ pub mod ui {
                     trigger_tunnel_toggle.clone(),
                     on_open_mode,
                 );
+
+                // Add Home first so it is the default visible child
                 stack.add_named(&home_view, "home");
+                stack.add_named(&webview, "standard_web");
+                stack.add_named(&reader_scroll, "resilient_text");
 
                 home_status_lbls_clone.borrow_mut().push(h_status_lbl);
                 home_action_btns_clone.borrow_mut().push(h_action_btn);
 
                 // Tab Header Label with Icon & Close Button
                 let tab_header = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-                let mode_icon_lbl = gtk::Label::new(Some("🌐"));
+                tab_header.style_context().add_class("tab-header-box");
+
+                let mode_icon_lbl = gtk::Label::new(Some("⚡"));
+                mode_icon_lbl.style_context().add_class("tab-mode-icon");
                 tab_header.pack_start(&mode_icon_lbl, false, false, 0);
 
-                let tab_title_label = gtk::Label::new(Some("New Tab"));
+                let tab_title_label = gtk::Label::new(Some("Mewser Home"));
                 tab_title_label.set_ellipsize(gtk::pango::EllipsizeMode::End);
-                tab_title_label.set_max_width_chars(18);
+                tab_title_label.set_width_chars(16);
+                tab_title_label.set_max_width_chars(24);
+                tab_title_label.set_xalign(0.0);
+                tab_title_label.style_context().add_class("tab-title-lbl");
                 tab_header.pack_start(&tab_title_label, true, true, 0);
 
-                let tab_close_btn = gtk::Button::with_label("✕");
+                let tab_close_btn = symbolic_button("window-close-symbolic", "Close Tab");
                 tab_close_btn.style_context().add_class("tab-close-btn");
                 tab_close_btn.set_relief(gtk::ReliefStyle::None);
                 tab_header.pack_end(&tab_close_btn, false, false, 0);
 
                 let page_idx = notebook_clone.append_page(&tab_box, Some(&tab_header));
-                notebook_clone.show_all();
+                notebook_clone.set_tab_reorderable(&tab_box, true);
 
                 // Signals for WebView
                 let tab_title_label_clone = tab_title_label.clone();
                 let window_title_clone = window_clone.clone();
+                let notebook_for_title = notebook_clone.clone();
+                let tab_box_for_title = tab_box.clone();
+                let app_model_for_title = Arc::clone(&app_model_clone);
                 webview.connect_notify_local(Some("title"), move |wv, _| {
-                    if let Some(title) = wv.title() {
-                        tab_title_label_clone.set_text(&title);
-                        window_title_clone.set_title(&format!("{title} — Mewser"));
+                    let raw_title = wv.title();
+                    let raw_uri = wv.uri().unwrap_or_default();
+                    let formatted = format_tab_title(raw_title.as_deref(), &raw_uri);
+                    tab_title_label_clone.set_text(&formatted);
+                    tab_title_label_clone.set_tooltip_text(Some(&formatted));
+
+                    if let Some(p_idx) = notebook_for_title.page_num(&tab_box_for_title) {
+                        let mut m = app_model_for_title.lock().unwrap();
+                        if let Some(tab) = m.tabs.get_mut(p_idx as usize) {
+                            tab.title = formatted.clone();
+                        }
+                        if notebook_for_title.current_page() == Some(p_idx) {
+                            window_title_clone.set_title(&format!("{formatted} — Mewser"));
+                        }
                     }
                 });
 
                 let progress_bar_for_load = progress_bar_clone.clone();
+                let notebook_for_load = notebook_clone.clone();
+                let tab_box_for_load = tab_box.clone();
                 webview.connect_notify_local(Some("estimated-load-progress"), move |wv, _| {
-                    let progress = wv.estimated_load_progress();
-                    progress_bar_for_load.set_fraction(progress);
+                    let p_opt = notebook_for_load.page_num(&tab_box_for_load);
+                    if notebook_for_load.current_page() == p_opt {
+                        let progress = wv.estimated_load_progress();
+                        if progress > 0.0 && progress < 1.0 {
+                            progress_bar_for_load.show();
+                            progress_bar_for_load.set_fraction(progress);
+                        }
+                    }
                 });
 
                 let progress_bar_for_change = progress_bar_clone.clone();
                 let address_entry_for_change = address_entry_clone.clone();
+                let notebook_for_change = notebook_clone.clone();
+                let tab_box_for_change = tab_box.clone();
+                let tab_title_for_change = tab_title_label.clone();
+                let update_star_btn_for_change = update_star_btn_clone.clone();
                 webview.connect_load_changed(move |wv, event| match event {
                     webkit2gtk::LoadEvent::Started => {
-                        progress_bar_for_change.show();
-                        progress_bar_for_change.set_fraction(0.15);
+                        let p_opt = notebook_for_change.page_num(&tab_box_for_change);
+                        if notebook_for_change.current_page() == p_opt {
+                            progress_bar_for_change.show();
+                            progress_bar_for_change.set_fraction(0.15);
+                        }
                     }
                     webkit2gtk::LoadEvent::Committed => {
                         if let Some(uri) = wv.uri() {
-                            address_entry_for_change.set_text(&uri);
+                            let p_opt = notebook_for_change.page_num(&tab_box_for_change);
+                            if notebook_for_change.current_page() == p_opt {
+                                address_entry_for_change.set_text(&uri);
+                                update_star_btn_for_change(&uri);
+                            }
+                            let formatted = format_tab_title(wv.title().as_deref(), &uri);
+                            tab_title_for_change.set_text(&formatted);
+                            tab_title_for_change.set_tooltip_text(Some(&formatted));
                         }
                     }
                     webkit2gtk::LoadEvent::Finished => {
-                        progress_bar_for_change.hide();
+                        let p_opt = notebook_for_change.page_num(&tab_box_for_change);
+                        if notebook_for_change.current_page() == p_opt {
+                            progress_bar_for_change.hide();
+                            progress_bar_for_change.set_fraction(0.0);
+                            if let Some(uri) = wv.uri() {
+                                address_entry_for_change.set_text(&uri);
+                                update_star_btn_for_change(&uri);
+                            }
+                        }
                         if let Some(uri) = wv.uri() {
-                            address_entry_for_change.set_text(&uri);
+                            let formatted = format_tab_title(wv.title().as_deref(), &uri);
+                            tab_title_for_change.set_text(&formatted);
+                            tab_title_for_change.set_tooltip_text(Some(&formatted));
                         }
                         if let Some(ref ph) = proxy_handle_for_event {
                             let stats = ph.stats();
@@ -1332,8 +2199,17 @@ pub mod ui {
                 });
 
                 let progress_bar_for_fail = progress_bar_clone.clone();
-                webview.connect_load_failed(move |_wv, _event, failing_uri, err| {
+                webview.connect_load_failed(move |wv, _event, failing_uri, err| {
+                    let err_str = err.to_string();
+                    if err.matches(webkit2gtk::NetworkError::Cancelled)
+                        || err.matches(webkit2gtk::PolicyError::FrameLoadInterruptedByPolicyChange)
+                        || err_str.contains("Load request cancelled")
+                    {
+                        return true;
+                    }
+
                     progress_bar_for_fail.hide();
+                    progress_bar_for_fail.set_fraction(0.0);
                     eprintln!("Navigation failed for {failing_uri}: {err}");
                     if let Some(ref ph) = proxy_handle_for_fail {
                         let stats = ph.stats();
@@ -1347,15 +2223,70 @@ pub mod ui {
                             stats.subresource_requests.load(std::sync::atomic::Ordering::SeqCst),
                         );
                     }
-                    false
+                    let (heading, summary) = classify_webview_load_message(&err_str);
+                    let error_html = render_webview_error_html(
+                        "Navigation Error",
+                        heading,
+                        summary,
+                        Some(&err_str),
+                        failing_uri,
+                        "#334155",
+                        "#f87171",
+                    );
+                    wv.load_html(&error_html, Some(failing_uri));
+                    true
                 });
+
+                let progress_bar_for_tls = progress_bar_clone.clone();
+                webview.connect_load_failed_with_tls_errors(
+                    move |wv, failing_uri, _cert, _errors| {
+                        progress_bar_for_tls.hide();
+                        progress_bar_for_tls.set_fraction(0.0);
+                        eprintln!("TLS error navigating to {failing_uri}");
+                        let error_html = render_webview_error_html(
+                            "Security Warning: TLS Error",
+                            "Security Warning: Secure Connection Failed",
+                            "The TLS certificate presented by the server is untrusted or invalid.",
+                            None,
+                            failing_uri,
+                            "#dc2626",
+                            "#f87171",
+                        );
+                        wv.load_html(&error_html, Some(failing_uri));
+                        true
+                    },
+                );
 
                 // Tab close button signal
                 let notebook_for_close = notebook_clone.clone();
                 let tab_box_for_close = tab_box.clone();
+                let app_model_for_close = Arc::clone(&app_model_clone);
+                let address_entry_for_close = address_entry_clone.clone();
+                let tab_title_lbl_for_close = tab_title_label.clone();
+                let mode_icon_lbl_for_close = mode_icon_lbl.clone();
+                let stack_for_close = stack.clone();
+                let window_for_close = window_clone.clone();
+
                 tab_close_btn.connect_clicked(move |_| {
+                    let total = notebook_for_close.n_pages();
+                    if total <= 1 {
+                        // Closing the only remaining tab resets it to home
+                        stack_for_close.set_visible_child_name("home");
+                        tab_title_lbl_for_close.set_text("Mewser Home");
+                        tab_title_lbl_for_close.set_tooltip_text(Some("Mewser Home"));
+                        mode_icon_lbl_for_close.set_text("⚡");
+                        address_entry_for_close.set_text("mewser:home");
+                        window_for_close.set_title("Mewser");
+                        let mut m = app_model_for_close.lock().unwrap();
+                        if let Some(t) = m.tabs.get_mut(0) {
+                            t.url = "mewser:home".to_string();
+                            t.title = "Mewser Home".to_string();
+                        }
+                        return;
+                    }
                     if let Some(idx) = notebook_for_close.page_num(&tab_box_for_close) {
                         notebook_for_close.remove_page(Some(idx));
+                        app_model_for_close.lock().unwrap().close_tab(idx as usize);
                     }
                 });
 
@@ -1364,18 +2295,12 @@ pub mod ui {
                 if normalized.is_empty() || normalized == "mewser:home" {
                     stack.set_visible_child_name("home");
                     tab_title_label.set_text("Mewser Home");
+                    tab_title_label.set_tooltip_text(Some("Mewser Home"));
                     mode_icon_lbl.set_text("⚡");
                 } else {
-                    let title_suggestion = if normalized.contains("example.com") {
-                        "Example Domain".to_string()
-                    } else if normalized.contains("rust-lang.org") {
-                        "Rust Language".to_string()
-                    } else if let Ok(u) = url::Url::parse(&normalized) {
-                        u.host_str().unwrap_or(&normalized).to_string()
-                    } else {
-                        normalized.clone()
-                    };
+                    let title_suggestion = format_tab_title(None, &normalized);
                     tab_title_label.set_text(&title_suggestion);
+                    tab_title_label.set_tooltip_text(Some(&title_suggestion));
 
                     let mode = app_model_clone.lock().unwrap().settings.active_mode;
                     if mode == BrowsingMode::StandardWeb {
@@ -1392,13 +2317,25 @@ pub mod ui {
                             &normalized,
                             &app_model_clone,
                             page_idx as usize,
+                            Some(tab_title_label.clone()),
+                            Some(progress_bar_clone.clone()),
                         );
                     }
+                }
+
+                // Make all tab header items visible and activate this tab
+                tab_header.show_all();
+                notebook_clone.set_current_page(Some(page_idx));
+                notebook_clone.show_all();
+                if normalized.is_empty() || normalized == "mewser:home" {
+                    stack.set_visible_child_name("home");
                 }
 
                 page_idx
             }
         };
+
+        *add_tab_cell.borrow_mut() = Some(Rc::new(add_tab_widget.clone()));
 
         // Initial tab: load argument or home
         let initial_url = std::env::args()
@@ -1415,13 +2352,38 @@ pub mod ui {
             let progress_bar_clone = progress_bar.clone();
 
             address_entry.connect_activate(move |_| {
-                let url = normalize_input_url(&address_entry_clone.text());
+                let search_prov = app_model_clone.lock().unwrap().settings.search_provider;
+                let url = process_address_input(&address_entry_clone.text(), search_prov);
                 if url.is_empty() {
                     return;
                 }
+                address_entry_clone.set_text(&url);
 
                 if let Some(page_num) = notebook_clone.current_page() {
                     if let Some(tab_widget) = notebook_clone.nth_page(Some(page_num)) {
+                        let pending_title = format_tab_title(None, &url);
+                        if let Some(title_lbl) = get_tab_title_label(&notebook_clone, &tab_widget) {
+                            title_lbl.set_text(&pending_title);
+                            title_lbl.set_tooltip_text(Some(&pending_title));
+                        }
+                        if let Some(icon_lbl) = get_tab_icon_label(&notebook_clone, &tab_widget) {
+                            let mode = app_model_clone.lock().unwrap().settings.active_mode;
+                            if url == "mewser:home" {
+                                icon_lbl.set_text("⚡");
+                            } else if mode == BrowsingMode::StandardWeb {
+                                icon_lbl.set_text("🌐");
+                            } else {
+                                icon_lbl.set_text("📄");
+                            }
+                        }
+                        {
+                            let mut m = app_model_clone.lock().unwrap();
+                            if let Some(t) = m.tabs.get_mut(page_num as usize) {
+                                t.url = url.clone();
+                                t.title = pending_title;
+                            }
+                        }
+
                         if let Ok(tab_box) = tab_widget.clone().downcast::<gtk::Box>() {
                             let children = tab_box.children();
                             if !children.is_empty() {
@@ -1446,6 +2408,10 @@ pub mod ui {
                                             if let Some((t_lbl, m_lbl, tv)) =
                                                 get_reader_widgets(&tab_widget)
                                             {
+                                                let tab_title_lbl = get_tab_title_label(
+                                                    &notebook_clone,
+                                                    &tab_widget,
+                                                );
                                                 load_resilient_text(
                                                     &t_lbl,
                                                     &m_lbl,
@@ -1453,6 +2419,8 @@ pub mod ui {
                                                     &url,
                                                     &app_model_clone,
                                                     page_num as usize,
+                                                    tab_title_lbl,
+                                                    Some(progress_bar_clone.clone()),
                                                 );
                                             }
                                         }
@@ -1480,6 +2448,7 @@ pub mod ui {
             let address_entry_clone = address_entry.clone();
             let web_btn = web_mode_btn.clone();
             let text_btn = text_mode_btn.clone();
+            let progress_bar_clone = progress_bar.clone();
 
             let switch_mode = move |new_mode: BrowsingMode| {
                 app_model_clone.lock().unwrap().settings.active_mode = new_mode;
@@ -1491,13 +2460,31 @@ pub mod ui {
                     web_btn.style_context().remove_class("mode-btn-active");
                 }
 
-                let current_url = normalize_input_url(&address_entry_clone.text());
+                let search_prov = app_model_clone.lock().unwrap().settings.search_provider;
+                let current_url = process_address_input(&address_entry_clone.text(), search_prov);
                 if current_url.is_empty() || current_url == "mewser:home" {
                     return;
                 }
+                address_entry_clone.set_text(&current_url);
 
                 if let Some(page_num) = notebook_clone.current_page() {
                     if let Some(tab_widget) = notebook_clone.nth_page(Some(page_num)) {
+                        if let Some(icon_lbl) = get_tab_icon_label(&notebook_clone, &tab_widget) {
+                            if current_url == "mewser:home" {
+                                icon_lbl.set_text("⚡");
+                            } else if new_mode == BrowsingMode::StandardWeb {
+                                icon_lbl.set_text("🌐");
+                            } else {
+                                icon_lbl.set_text("📄");
+                            }
+                        }
+                        {
+                            let mut m = app_model_clone.lock().unwrap();
+                            if let Some(t) = m.tabs.get_mut(page_num as usize) {
+                                t.mode = new_mode;
+                            }
+                        }
+
                         if let Ok(tab_box) = tab_widget.clone().downcast::<gtk::Box>() {
                             let children = tab_box.children();
                             if !children.is_empty() {
@@ -1515,6 +2502,8 @@ pub mod ui {
                                         if let Some((t_lbl, m_lbl, tv)) =
                                             get_reader_widgets(&tab_widget)
                                         {
+                                            let tab_title_lbl =
+                                                get_tab_title_label(&notebook_clone, &tab_widget);
                                             load_resilient_text(
                                                 &t_lbl,
                                                 &m_lbl,
@@ -1522,6 +2511,8 @@ pub mod ui {
                                                 &current_url,
                                                 &app_model_clone,
                                                 page_num as usize,
+                                                tab_title_lbl,
+                                                Some(progress_bar_clone.clone()),
                                             );
                                         }
                                     }
@@ -1629,8 +2620,11 @@ pub mod ui {
         // Connect New Tab Button
         {
             let add_tab = add_tab_widget.clone();
+            let address_entry_for_new_tab = address_entry.clone();
             new_tab_btn.connect_clicked(move |_| {
                 add_tab("mewser:home");
+                address_entry_for_new_tab.set_text("mewser:home");
+                address_entry_for_new_tab.grab_focus();
             });
         }
 
@@ -1643,39 +2637,125 @@ pub mod ui {
             });
         }
 
-        // Update Address Bar on Tab Switch
+        // Update Address Bar, Window Title, Mode Switcher, Tab Styles & Progress Bar on Tab Switch
         {
             let address_entry_clone = address_entry.clone();
             let app_model_for_switch = Arc::clone(&app_model);
-            notebook.connect_switch_page(move |_, page, page_num| {
-                app_model_for_switch.lock().unwrap().active_tab_index = page_num as usize;
+            let window_clone = window.clone();
+            let web_btn_clone = web_mode_btn.clone();
+            let text_btn_clone = text_mode_btn.clone();
+            let progress_bar_clone = progress_bar.clone();
+            let update_star_btn_clone = update_star_btn.clone();
+
+            notebook.connect_switch_page(move |nb, page, page_num| {
+                let p_idx = page_num as usize;
+                app_model_for_switch.lock().unwrap().active_tab_index = p_idx;
+
+                // Update active vs inactive styles across all tab headers
+                for i in 0..nb.n_pages() {
+                    if let Some(p) = nb.nth_page(Some(i)) {
+                        if let Some(hdr) = nb.tab_label(&p) {
+                            if i == page_num {
+                                hdr.style_context().add_class("tab-header-active");
+                                hdr.style_context().remove_class("tab-header-inactive");
+                            } else {
+                                hdr.style_context().add_class("tab-header-inactive");
+                                hdr.style_context().remove_class("tab-header-active");
+                            }
+                        }
+                    }
+                }
+
                 if let Ok(tab_box) = page.clone().downcast::<gtk::Box>() {
                     if let Some(stack_widget) = tab_box.children().first() {
                         if let Ok(stack) = stack_widget.clone().downcast::<gtk::Stack>() {
                             match stack.visible_child_name().as_deref() {
                                 Some("home") => {
                                     address_entry_clone.set_text("mewser:home");
+                                    window_clone.set_title("Mewser");
+                                    progress_bar_clone.hide();
+                                    progress_bar_clone.set_fraction(0.0);
                                 }
                                 Some("standard_web") => {
+                                    web_btn_clone.style_context().add_class("mode-btn-active");
+                                    text_btn_clone
+                                        .style_context()
+                                        .remove_class("mode-btn-active");
                                     if let Some(wv_widget) = stack.child_by_name("standard_web") {
                                         if let Ok(wv) = wv_widget.downcast::<WebView>() {
-                                            if let Some(uri) = wv.uri() {
-                                                address_entry_clone.set_text(&uri);
+                                            let cur_uri = wv.uri().unwrap_or_default();
+                                            if cur_uri.is_empty() {
+                                                let m = app_model_for_switch.lock().unwrap();
+                                                if let Some(t) = m.tabs.get(p_idx) {
+                                                    address_entry_clone.set_text(&t.url);
+                                                }
+                                            } else {
+                                                address_entry_clone.set_text(&cur_uri);
+                                            }
+                                            let title_text =
+                                                format_tab_title(wv.title().as_deref(), &cur_uri);
+                                            window_clone
+                                                .set_title(&format!("{title_text} — Mewser"));
+                                            if wv.is_loading() {
+                                                progress_bar_clone.show();
+                                                progress_bar_clone
+                                                    .set_fraction(wv.estimated_load_progress());
+                                            } else {
+                                                progress_bar_clone.hide();
+                                                progress_bar_clone.set_fraction(0.0);
                                             }
                                         }
                                     }
                                 }
                                 Some("resilient_text") => {
+                                    text_btn_clone.style_context().add_class("mode-btn-active");
+                                    web_btn_clone
+                                        .style_context()
+                                        .remove_class("mode-btn-active");
                                     let m = app_model_for_switch.lock().unwrap();
-                                    if let Some(tab) = m.tabs.get(page_num as usize) {
+                                    let is_loading = if let Some(tab) = m.tabs.get(p_idx) {
                                         if let Some(ref meta) = tab.reader_metadata {
                                             address_entry_clone.set_text(&meta.url);
+                                            meta.is_loading
+                                        } else {
+                                            address_entry_clone.set_text(&tab.url);
+                                            false
                                         }
+                                    } else {
+                                        false
+                                    };
+                                    if let Some(tab) = m.tabs.get(p_idx) {
+                                        window_clone.set_title(&format!("{} — Mewser", tab.title));
+                                    }
+                                    if is_loading {
+                                        progress_bar_clone.show();
+                                        progress_bar_clone.set_fraction(0.35);
+                                    } else {
+                                        progress_bar_clone.hide();
+                                        progress_bar_clone.set_fraction(0.0);
                                     }
                                 }
-                                _ => {}
+                                _ => {
+                                    progress_bar_clone.hide();
+                                    progress_bar_clone.set_fraction(0.0);
+                                }
                             }
+                            update_star_btn_clone(&address_entry_clone.text());
                         }
+                    }
+                }
+            });
+
+            let app_model_for_reorder = Arc::clone(&app_model);
+            notebook.connect_page_reordered(move |nb, page, page_num| {
+                if let Some(id_str) = page.widget_name().as_str().strip_prefix("mewser_tab_") {
+                    if let Ok(tab_id) = id_str.parse::<u64>() {
+                        let active = nb.current_page().map(|p| p as usize);
+                        app_model_for_reorder.lock().unwrap().move_tab(
+                            tab_id,
+                            page_num as usize,
+                            active,
+                        );
                     }
                 }
             });
@@ -1692,7 +2772,6 @@ pub mod ui {
             let tunnel_action_btn_c = tunnel_action_btn.clone();
             let mode_segmented_box_c = mode_segmented_box.clone();
             let status_text_lbl_c = status_text_lbl.clone();
-            let tunnel_arrow_lbl_c = tunnel_arrow_lbl.clone();
             let tunnel_pill_box_c = tunnel_pill_box.clone();
             let window_c = window.clone();
             let notebook_c = notebook.clone();
@@ -1849,6 +2928,74 @@ pub mod ui {
                             capture_active_window(&format!("target/screenshots/{m}.png"));
                             gtk::main_quit();
                             glib::ControlFlow::Break
+                        });
+                    }
+                    "e2e_resilient_extraction" | "e2e_resilient_wikipedia" => {
+                        let ctrl = Arc::clone(&controller_c);
+                        let addr = address_entry_c.clone();
+                        let text_btn = text_mode_btn_c.clone();
+                        let m = shot_mode.clone();
+                        let target_url = if shot_mode == "e2e_resilient_wikipedia" {
+                            "https://fr.wikipedia.org/wiki/Ipsos"
+                        } else {
+                            "https://example.com/"
+                        };
+
+                        thread::spawn(move || {
+                            eprintln!("[E2E Test] Starting tunnel connection...");
+                            let _ = ctrl.connect();
+                        });
+
+                        let start_time = Instant::now();
+                        let ctrl_poll = Arc::clone(&controller_c);
+                        let model_poll = Arc::clone(&app_model_c);
+                        glib::timeout_add_local(Duration::from_millis(500), move || {
+                            let state = ctrl_poll.state();
+                            eprintln!("[E2E Test] Polling tunnel state: {}", state.display_label());
+                            if state.is_connected() {
+                                eprintln!("[E2E Test] Tunnel connected! Navigating to {target_url} in Resilient Text...");
+                                text_btn.emit_clicked();
+                                addr.set_text(target_url);
+                                addr.emit_activate();
+
+                                let m_inner = m.clone();
+                                let model_wait = Arc::clone(&model_poll);
+                                let nav_start = Instant::now();
+                                glib::timeout_add_local(Duration::from_millis(500), move || {
+                                    let done = model_wait
+                                        .lock()
+                                        .unwrap()
+                                        .active_tab()
+                                        .and_then(|t| t.reader_metadata.as_ref())
+                                        .map(|meta| !meta.is_loading)
+                                        .unwrap_or(false);
+                                    if (done && nav_start.elapsed() >= Duration::from_secs(1))
+                                        || nav_start.elapsed() >= Duration::from_secs(35)
+                                    {
+                                        eprintln!(
+                                            "[E2E Test] Capturing screenshot of extracted article (done={done}, elapsed={}ms)...",
+                                            nav_start.elapsed().as_millis()
+                                        );
+                                        capture_active_window(&format!(
+                                            "target/screenshots/{m_inner}.png"
+                                        ));
+                                        gtk::main_quit();
+                                        glib::ControlFlow::Break
+                                    } else {
+                                        glib::ControlFlow::Continue
+                                    }
+                                });
+                                glib::ControlFlow::Break
+                            } else if start_time.elapsed() > Duration::from_secs(45) {
+                                eprintln!("[E2E Test] Timeout waiting for tunnel connection!");
+                                capture_active_window(&format!(
+                                    "target/screenshots/{m}_failed.png"
+                                ));
+                                gtk::main_quit();
+                                glib::ControlFlow::Break
+                            } else {
+                                glib::ControlFlow::Continue
+                            }
                         });
                     }
                     "06_multiple_tabs" => {
@@ -2335,7 +3482,6 @@ pub mod ui {
                         tunnel_action_btn_c.show();
                         tunnel_pill_box_c.style_context().add_class("compact");
                         status_text_lbl_c.hide();
-                        tunnel_arrow_lbl_c.hide();
                         window_c.resize(720, 500);
                         let m = shot_mode.clone();
                         let notebook_scroll = notebook_c.clone();
@@ -2436,7 +3582,6 @@ pub mod ui {
                             tunnel_action_btn_c.show();
                             tunnel_pill_box_c.style_context().add_class("compact");
                             status_text_lbl_c.hide();
-                            tunnel_arrow_lbl_c.hide();
                             window_c.resize(720, 500);
                         }
 
@@ -3068,7 +4213,6 @@ pub mod ui {
                         tunnel_action_btn_c.show();
                         tunnel_pill_box_c.style_context().add_class("compact");
                         status_text_lbl_c.hide();
-                        tunnel_arrow_lbl_c.hide();
                         window_c.resize(720, 500);
                         let m = shot_mode.clone();
                         glib::timeout_add_local(Duration::from_millis(1500), move || {
@@ -3121,6 +4265,27 @@ pub mod ui {
         }
 
         window.show_all();
+        progress_bar.hide();
+        if let Some(tab_widget) = notebook.nth_page(Some(0)) {
+            if let Ok(tab_box) = tab_widget.downcast::<gtk::Box>() {
+                if let Some(stack_w) = tab_box.children().first() {
+                    if let Ok(stack) = stack_w.clone().downcast::<gtk::Stack>() {
+                        let cur_addr = address_entry.text();
+                        if cur_addr.is_empty() || cur_addr == "mewser:home" {
+                            stack.set_visible_child_name("home");
+                        } else {
+                            let mode = app_model.lock().unwrap().settings.active_mode;
+                            if mode == BrowsingMode::StandardWeb {
+                                stack.set_visible_child_name("standard_web");
+                            } else {
+                                stack.set_visible_child_name("resilient_text");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        update_star_btn(&address_entry.text());
         gtk::main();
 
         // Print final policy proxy stats
@@ -3290,7 +4455,18 @@ pub mod ui {
                     background-color: #181c25;
                     border: 1px solid #282f3c;
                     border-radius: 16px;
-                    padding: 2px 8px;
+                    padding: 2px 6px;
+                }
+                .tunnel-info-btn {
+                    background: transparent;
+                    border: none;
+                    box-shadow: none;
+                    padding: 2px 4px;
+                    border-radius: 12px;
+                }
+                .tunnel-info-btn:hover {
+                    background-color: #202736;
+                    border: none;
                 }
                 .tunnel-pill.compact {
                     padding: 2px 6px;
@@ -3319,14 +4495,46 @@ pub mod ui {
                     color: #ffffff;
                 }
                 progressbar trough {
-                    background-color: transparent;
+                    background-color: #1e293b;
                     border: none;
-                    min-height: 2px;
+                    min-height: 4px;
                 }
                 progressbar progress {
                     background-color: #2dd4bf;
                     border: none;
-                    min-height: 2px;
+                    min-height: 4px;
+                }
+                .address-badge-btn {
+                    background: transparent;
+                    border: none;
+                    box-shadow: none;
+                    color: #64748b;
+                    font-size: 14px;
+                    padding: 0 4px;
+                    margin: 0;
+                }
+                .address-badge-btn:hover {
+                    color: #f59e0b;
+                    background: transparent;
+                }
+                .address-badge-btn.bookmarked {
+                    color: #f59e0b;
+                }
+                .find-bar-box {
+                    background-color: #1a1e28;
+                    border-bottom: 1px solid #282f3c;
+                    padding: 4px 8px;
+                }
+                .find-entry {
+                    background-color: #10141b;
+                    color: #ffffff;
+                    border: 1px solid #282f3c;
+                    border-radius: 4px;
+                    padding: 2px 8px;
+                    font-size: 12px;
+                }
+                .find-entry:focus {
+                    border-color: #2dd4bf;
                 }
                 notebook {
                     background-color: #10141b;
@@ -3335,7 +4543,7 @@ pub mod ui {
                 notebook header {
                     background-color: #131620;
                     border-bottom: 1px solid #232834;
-                    padding: 0 4px;
+                    padding: 2px 4px 0 4px;
                 }
                 notebook tab {
                     background-color: #151822;
@@ -3344,20 +4552,65 @@ pub mod ui {
                     border-bottom: none;
                     border-top-left-radius: 6px;
                     border-top-right-radius: 6px;
-                    padding: 6px 14px;
+                    min-width: 150px;
+                    padding: 5px 10px;
                     margin-right: 3px;
                     font-size: 12px;
+                }
+                .tab-new-btn {
+                    background-color: transparent;
+                    border: 1px solid transparent;
+                    border-radius: 6px;
+                    color: #94a3b8;
+                    padding: 3px 8px;
+                    margin: 2px 4px;
+                    min-width: 24px;
+                    min-height: 24px;
+                }
+                .tab-new-btn:hover {
+                    background-color: #1c202a;
+                    border-color: #2dd4bf;
+                    color: #ffffff;
                 }
                 notebook tab:hover {
                     background-color: #1c202a;
                     color: #cbd5e1;
                 }
-                notebook tab:checked {
+                notebook tab:checked,
+                notebook tab:active {
                     background-color: #1a1e28;
                     color: #ffffff;
                     border-top: 2px solid #2dd4bf;
                     border-left: 1px solid #282f3c;
                     border-right: 1px solid #282f3c;
+                }
+                notebook tab label {
+                    color: #94a3b8;
+                    font-size: 12px;
+                }
+                notebook tab:checked label,
+                notebook tab:active label {
+                    color: #ffffff;
+                    font-weight: 600;
+                }
+                .tab-header-box {
+                    padding: 0;
+                    margin: 0;
+                }
+                .tab-mode-icon {
+                    font-size: 12px;
+                    margin-right: 2px;
+                }
+                .tab-title-lbl {
+                    font-size: 12px;
+                    color: #94a3b8;
+                }
+                .tab-header-active .tab-title-lbl {
+                    color: #ffffff;
+                    font-weight: 600;
+                }
+                .tab-header-inactive .tab-title-lbl {
+                    color: #94a3b8;
                 }
                 .tab-close-btn {
                     background: transparent;
@@ -3366,12 +4619,25 @@ pub mod ui {
                     color: #64748b;
                     padding: 1px 3px;
                     font-size: 11px;
-                    min-width: 14px;
-                    min-height: 14px;
+                    min-width: 16px;
+                    min-height: 16px;
+                    margin-left: 4px;
                 }
                 .tab-close-btn:hover {
-                    background: #7f1d1d;
+                    background: #ef4444;
                     color: #ffffff;
+                }
+                notebook arrow {
+                    color: #94a3b8;
+                    background-color: #151822;
+                    border: 1px solid #232834;
+                    border-radius: 4px;
+                    min-width: 18px;
+                    min-height: 18px;
+                }
+                notebook arrow:hover {
+                    color: #ffffff;
+                    background-color: #2dd4bf;
                 }
                 .home-scroll {
                     background-color: #10141b;
@@ -3648,6 +4914,24 @@ pub mod ui {
                     color: #f1f5f9;
                     padding: 6px 8px;
                 }
+                @define-color placeholder_text_color #64748b;
+                entry placeholder,
+                entry > placeholder,
+                entry:focus placeholder,
+                entry:focus > placeholder,
+                entry:backdrop placeholder,
+                entry:backdrop > placeholder,
+                entry.home-search-entry placeholder,
+                entry.home-search-entry:focus placeholder,
+                entry.profile-editor-entry placeholder,
+                entry.profile-editor-entry:focus placeholder,
+                entry.address-entry placeholder,
+                entry.address-entry:focus placeholder,
+                entry.find-entry placeholder,
+                entry.find-entry:focus placeholder {
+                    color: #64748b;
+                    opacity: 1;
+                }
                 entry:focus {
                     border-color: #2dd4bf;
                     background-color: #1c202a;
@@ -3659,13 +4943,35 @@ pub mod ui {
                 }
                 combobox button.combo {
                     background-color: #181c25;
+                    background-image: none;
                     border: 1px solid #262c38;
                     border-radius: 6px;
                     color: #f1f5f9;
                     padding: 5px 8px;
+                    box-shadow: none;
                 }
-                combobox button.combo:hover {
+                combobox button.combo:hover,
+                combobox button.combo:focus {
                     border-color: #2dd4bf;
+                    background-color: #1e293b;
+                    background-image: none;
+                }
+                combobox arrow,
+                combobox button.combo arrow,
+                combobox button.combo:hover arrow,
+                combobox button.combo:active arrow,
+                combobox button.combo:checked arrow,
+                combobox button.combo:disabled arrow,
+                combobox button.combo:backdrop arrow,
+                combobox button.combo:disabled:backdrop arrow {
+                    background-color: transparent;
+                    background-image: none;
+                    color: #94a3b8;
+                    border: none;
+                    box-shadow: none;
+                    -gtk-icon-source: -gtk-icontheme("pan-down-symbolic");
+                    min-width: 14px;
+                    min-height: 14px;
                 }
                 .profile-card {
                     background-color: #141923;
@@ -3962,6 +5268,63 @@ pub mod ui {
                     font-size: 11px;
                     font-weight: 600;
                 }
+                .badge-success,
+                .badge-info,
+                .badge-warning,
+                .badge-danger,
+                .badge-neutral {
+                    border-radius: 12px;
+                    padding: 2px 10px;
+                    font-size: 11px;
+                    font-weight: 600;
+                }
+                .badge-success {
+                    background-color: #064e3b;
+                    border: 1px solid rgba(16, 185, 129, 0.45);
+                    color: #34d399;
+                }
+                .badge-info {
+                    background-color: #0c4a6e;
+                    border: 1px solid rgba(56, 189, 248, 0.45);
+                    color: #7dd3fc;
+                }
+                .badge-warning {
+                    background-color: #451a03;
+                    border: 1px solid rgba(245, 158, 11, 0.45);
+                    color: #fbbf24;
+                }
+                .badge-danger {
+                    background-color: #450a0a;
+                    border: 1px solid rgba(239, 68, 68, 0.45);
+                    color: #f87171;
+                }
+                .badge-neutral {
+                    background-color: #1e293b;
+                    border: 1px solid #334155;
+                    color: #94a3b8;
+                }
+                scale trough {
+                    background-color: #1e293b;
+                    border: 1px solid #282f3c;
+                    border-radius: 4px;
+                    min-height: 6px;
+                }
+                scale highlight {
+                    background-color: #14b8a6;
+                    border-radius: 4px;
+                    min-height: 6px;
+                }
+                scale slider {
+                    background-color: #2dd4bf;
+                    border: 2px solid #0f172a;
+                    border-radius: 50%;
+                    min-width: 16px;
+                    min-height: 16px;
+                    margin: -6px 0;
+                }
+                scale slider:hover {
+                    background-color: #5eead4;
+                }
                 scrollbar trough {
                     background-color: transparent;
                     border: none;
@@ -3980,10 +5343,32 @@ pub mod ui {
                 gtk::StyleContext::add_provider_for_screen(
                     &screen,
                     &css_provider,
-                    gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
+                    gtk::STYLE_PROVIDER_PRIORITY_USER,
                 );
             }
         }
+    }
+
+    fn symbolic_button(icon_name: &str, tooltip: &str) -> gtk::Button {
+        let btn = gtk::Button::from_icon_name(Some(icon_name), gtk::IconSize::Menu);
+        btn.set_tooltip_text(Some(tooltip));
+        btn
+    }
+
+    fn apply_status_badge(lbl: &gtk::Label, variant_class: &str, text: &str) {
+        let sc = lbl.style_context();
+        for cls in [
+            "badge-success",
+            "badge-info",
+            "badge-warning",
+            "badge-danger",
+            "badge-neutral",
+            "routing-badge-ssrf",
+        ] {
+            sc.remove_class(cls);
+        }
+        sc.add_class(variant_class);
+        lbl.set_text(text);
     }
 
     fn create_home_view<F, T, M>(
@@ -4110,7 +5495,7 @@ pub mod ui {
             .profile_store
             .selected_profile()
             .map(|p| p.name.clone())
-            .unwrap_or_else(|| "Secondary VPS Node".to_string());
+            .unwrap_or_else(|| "Selected Profile".to_string());
         let tc_info = gtk::Label::new(Some(&format!(
             "Profile: {} · {} · Method {} · {} resolvers",
             active_prof_name,
@@ -4333,6 +5718,34 @@ pub mod ui {
             .ok()?;
 
         Some((title_lbl, meta_lbl, text_view))
+    }
+
+    pub fn get_tab_title_label<P: gtk::glib::IsA<gtk::Widget>>(
+        notebook: &gtk::Notebook,
+        page: &P,
+    ) -> Option<gtk::Label> {
+        let tab_label = notebook.tab_label(page)?;
+        let box_widget = tab_label.downcast::<gtk::Box>().ok()?;
+        for child in box_widget.children() {
+            if child.style_context().has_class("tab-title-lbl") {
+                return child.downcast::<gtk::Label>().ok();
+            }
+        }
+        None
+    }
+
+    pub fn get_tab_icon_label<P: gtk::glib::IsA<gtk::Widget>>(
+        notebook: &gtk::Notebook,
+        page: &P,
+    ) -> Option<gtk::Label> {
+        let tab_label = notebook.tab_label(page)?;
+        let box_widget = tab_label.downcast::<gtk::Box>().ok()?;
+        for child in box_widget.children() {
+            if child.style_context().has_class("tab-mode-icon") {
+                return child.downcast::<gtk::Label>().ok();
+            }
+        }
+        None
     }
 
     fn insert_tagged_text(
@@ -4593,7 +6006,7 @@ pub mod ui {
         sb_title.set_halign(gtk::Align::Start);
         sb_header.pack_start(&sb_title, true, true, 0);
 
-        let sb_close = gtk::Button::with_label("✕");
+        let sb_close = symbolic_button("window-close-symbolic", "Close Contents");
         sb_close.style_context().add_class("tab-close-btn");
         sb_close.set_relief(gtk::ReliefStyle::None);
         sb_close.set_widget_name("reader_contents_close_btn");
@@ -4604,7 +6017,28 @@ pub mod ui {
         sb_scroll.set_vexpand(true);
         let contents_list = gtk::ListBox::new();
         contents_list.set_selection_mode(gtk::SelectionMode::None);
+        contents_list.set_activate_on_single_click(true);
         contents_list.set_widget_name("reader_contents_list");
+        {
+            let tv_for_outline = text_view.clone();
+            let scr_for_outline = scroll.clone();
+            contents_list.connect_row_activated(move |_, row| {
+                let mark_name = row.widget_name();
+                let mark_str = mark_name.as_str();
+                if mark_str.starts_with("heading_") {
+                    if let Some(buf) = tv_for_outline.buffer() {
+                        if let Some(mark) = buf.mark(mark_str) {
+                            let iter = buf.iter_at_mark(&mark);
+                            let (line_y, _h) = tv_for_outline.line_yrange(&iter);
+                            let vadj = scr_for_outline.vadjustment();
+                            let max_val = (vadj.upper() - vadj.page_size()).max(0.0);
+                            vadj.set_value((line_y as f64).min(max_val));
+                            tv_for_outline.scroll_to_mark(&mark, 0.0, true, 0.0, 0.05);
+                        }
+                    }
+                }
+            });
+        }
         sb_scroll.add(&contents_list);
         contents_sidebar.pack_start(&sb_scroll, true, true, 0);
 
@@ -4613,6 +6047,7 @@ pub mod ui {
             .style_context()
             .add_class("reader-outline-empty");
         contents_empty.set_widget_name("reader_contents_empty");
+        contents_empty.set_no_show_all(true);
         contents_sidebar.pack_start(&contents_empty, false, false, 0);
 
         root.pack_start(&contents_sidebar, false, false, 0);
@@ -4834,6 +6269,7 @@ pub mod ui {
         (root, title_lbl, meta_lbl, text_view)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn load_resilient_text(
         title_lbl: &gtk::Label,
         meta_lbl: &gtk::Label,
@@ -4841,15 +6277,31 @@ pub mod ui {
         url: &str,
         app_model: &Arc<Mutex<MewserAppModel>>,
         tab_index: usize,
+        tab_title_lbl: Option<gtk::Label>,
+        progress_bar: Option<gtk::ProgressBar>,
     ) {
-        let request_id = {
+        if let Some(ref pb) = progress_bar {
+            pb.set_pulse_step(0.08);
+            pb.pulse();
+            pb.show();
+        }
+
+        let pending_tab_title = format_tab_title(None, url);
+        if let Some(ref lbl) = tab_title_lbl {
+            lbl.set_text(&pending_tab_title);
+            lbl.set_tooltip_text(Some(&pending_tab_title));
+        }
+
+        let (target_tab_id, request_id) = {
             let mut m = app_model.lock().unwrap();
             if let Some(tab) = m.tabs.get_mut(tab_index) {
                 tab.active_request_id += 1;
+                tab.url = url.to_string();
+                tab.title = pending_tab_title;
                 tab.reader_metadata = Some(ReaderPageMetadata::new_loading(url));
-                tab.active_request_id
+                (Some(tab.id), tab.active_request_id)
             } else {
-                0
+                (None, 0)
             }
         };
 
@@ -4903,7 +6355,15 @@ pub mod ui {
             }
         }
 
-        let settings = app_model.lock().unwrap().settings.clone();
+        let settings = {
+            let mut m = app_model.lock().unwrap();
+            if m.settings.transport == DesktopTransport::Socks5 {
+                if let Some(live_ep) = m.controller.endpoint() {
+                    m.settings.proxy_addr_str = live_ep.to_string();
+                }
+            }
+            m.settings.clone()
+        };
         let adapter_res = settings.build_tunnel_adapter();
 
         let adapter = match adapter_res {
@@ -4912,7 +6372,7 @@ pub mod ui {
                 let err_msg = format!("Error preparing tunnel adapter: {e}");
                 {
                     let mut m = app_model.lock().unwrap();
-                    if let Some(tab) = m.tabs.get_mut(tab_index) {
+                    if let Some(tab) = m.tabs.iter_mut().find(|t| Some(t.id) == target_tab_id) {
                         tab.reader_metadata = Some(ReaderPageMetadata::new_error(url, &err_msg));
                     }
                 }
@@ -4922,6 +6382,10 @@ pub mod ui {
                 if let Some(ce) = contents_empty {
                     ce.set_text("No outline available (configuration error)");
                     ce.show();
+                }
+                if let Some(ref pb) = progress_bar {
+                    pb.hide();
+                    pb.set_fraction(0.0);
                 }
                 return;
             }
@@ -4942,41 +6406,60 @@ pub mod ui {
         let title_clone = title_lbl.clone();
         let meta_clone = meta_lbl.clone();
         let buffer_clone = buffer.clone();
-        let text_view_clone = text_view.clone();
         let root_widget_clone = root_widget.clone();
         let url_for_idle = url_owned.clone();
         let app_model_for_idle = Arc::clone(app_model);
+        let title_lbl_for_idle = tab_title_lbl;
+        let progress_bar_for_idle = progress_bar;
 
-        glib::idle_add_local(move || {
+        glib::timeout_add_local(Duration::from_millis(80), move || {
+            // Ensure stale asynchronous responses cannot overwrite metadata belonging to a newer navigation
+            let is_current = {
+                let m = app_model_for_idle.lock().unwrap();
+                m.tabs
+                    .iter()
+                    .find(|t| Some(t.id) == target_tab_id)
+                    .map(|t| t.active_request_id == request_id)
+                    .unwrap_or(false)
+            };
+            if !is_current {
+                if let Some(ref pb) = progress_bar_for_idle {
+                    pb.hide();
+                    pb.set_fraction(0.0);
+                }
+                return glib::ControlFlow::Break;
+            }
+
             if let Ok((res, elapsed_ms)) = rx.try_recv() {
-                // Ensure stale asynchronous responses cannot overwrite metadata belonging to a newer navigation
-                let is_current = {
-                    let m = app_model_for_idle.lock().unwrap();
-                    m.tabs
-                        .get(tab_index)
-                        .map(|t| t.active_request_id == request_id)
-                        .unwrap_or(false)
-                };
-                if !is_current {
-                    return glib::ControlFlow::Break;
+                if let Some(ref pb) = progress_bar_for_idle {
+                    pb.hide();
+                    pb.set_fraction(0.0);
                 }
 
                 match res {
                     Ok(page) => {
-                        {
-                            let mut m = app_model_for_idle.lock().unwrap();
-                            if let Some(tab) = m.tabs.get_mut(tab_index) {
-                                tab.reader_metadata =
-                                    Some(ReaderPageMetadata::new_loaded(&page, elapsed_ms));
-                            }
-                        }
-
                         let page_title = if page.title.trim().is_empty() {
                             "Untitled Page".to_string()
                         } else {
                             page.title.clone()
                         };
+
+                        {
+                            let mut m = app_model_for_idle.lock().unwrap();
+                            if let Some(tab) =
+                                m.tabs.iter_mut().find(|t| Some(t.id) == target_tab_id)
+                            {
+                                tab.title = page_title.clone();
+                                tab.reader_metadata =
+                                    Some(ReaderPageMetadata::new_loaded(&page, elapsed_ms));
+                            }
+                        }
+
                         title_clone.set_text(&page_title);
+                        if let Some(ref lbl) = title_lbl_for_idle {
+                            lbl.set_text(&page_title);
+                            lbl.set_tooltip_text(Some(&page_title));
+                        }
                         meta_clone
                             .set_text(&format!("{} · Extracted in {} ms", page.url, elapsed_ms));
 
@@ -5005,7 +6488,11 @@ pub mod ui {
                                         && text.trim().eq_ignore_ascii_case(page_title.trim());
 
                                     let mark_name = format!("heading_{heading_counter}");
-                                    buffer_clone.create_mark(Some(&mark_name), &iter, true);
+                                    if let Some(existing_mark) = buffer_clone.mark(&mark_name) {
+                                        buffer_clone.move_mark(&existing_mark, &iter);
+                                    } else {
+                                        buffer_clone.create_mark(Some(&mark_name), &iter, true);
+                                    }
                                     heading_counter += 1;
                                     is_first_heading = false;
 
@@ -5036,14 +6523,17 @@ pub mod ui {
                                     }
                                     buffer_clone.insert(&mut iter, "\n");
                                 }
-                                ContentBlock::ImagePlaceholder { id, src, alt } => {
-                                    let label = alt.as_deref().unwrap_or("Image");
-                                    insert_tagged_text(
-                                        &buffer_clone,
-                                        &mut iter,
-                                        &format!("[{label} #{id}: {src}]\n\n"),
-                                        "img_placeholder",
-                                    );
+                                ContentBlock::ImagePlaceholder { id: _, src, alt } => {
+                                    if let Some(line) =
+                                        format_image_placeholder_line(src, alt.as_deref())
+                                    {
+                                        insert_tagged_text(
+                                            &buffer_clone,
+                                            &mut iter,
+                                            &line,
+                                            "img_placeholder",
+                                        );
+                                    }
                                 }
                             }
                         }
@@ -5108,8 +6598,6 @@ pub mod ui {
                                 .and_then(|w| w.downcast::<gtk::ListBox>().ok());
                             let ce_opt = find_child_by_name(root, "reader_contents_empty")
                                 .and_then(|w| w.downcast::<gtk::Label>().ok());
-                            let scr_opt = find_child_by_name(root, "reader_main_scroll")
-                                .and_then(|w| w.downcast::<gtk::ScrolledWindow>().ok());
 
                             if let (Some(cl), Some(ce)) = (cl_opt, ce_opt) {
                                 for child in cl.children() {
@@ -5120,9 +6608,11 @@ pub mod ui {
                                     ce.set_text("No headings in this article.");
                                     ce.show();
                                 } else {
+                                    ce.set_text("");
                                     ce.hide();
                                     for (idx, h) in page.headings.iter().enumerate() {
                                         let row = gtk::ListBoxRow::new();
+                                        row.set_widget_name(&format!("heading_{idx}"));
                                         row.style_context().add_class("reader-outline-item");
                                         let lbl = gtk::Label::new(Some(&h.text));
                                         lbl.set_halign(gtk::Align::Start);
@@ -5133,24 +6623,6 @@ pub mod ui {
                                         lbl.set_margin_top(4);
                                         lbl.set_margin_bottom(4);
                                         row.add(&lbl);
-
-                                        let mark_name = format!("heading_{idx}");
-                                        let tv_c = text_view_clone.clone();
-                                        let vadj_opt = scr_opt.as_ref().map(|s| s.vadjustment());
-                                        row.connect_activate(move |_| {
-                                            if let Some(buf) = tv_c.buffer() {
-                                                if let Some(mark) = buf.mark(&mark_name) {
-                                                    let iter = buf.iter_at_mark(&mark);
-                                                    let (line_y, _h) = tv_c.line_yrange(&iter);
-                                                    if let Some(ref vadj) = vadj_opt {
-                                                        vadj.set_value(line_y as f64);
-                                                    }
-                                                    tv_c.scroll_to_mark(
-                                                        &mark, 0.0, true, 0.0, 0.05,
-                                                    );
-                                                }
-                                            }
-                                        });
 
                                         cl.add(&row);
                                     }
@@ -5175,7 +6647,10 @@ pub mod ui {
 
                         {
                             let mut m = app_model_for_idle.lock().unwrap();
-                            if let Some(tab) = m.tabs.get_mut(tab_index) {
+                            if let Some(tab) =
+                                m.tabs.iter_mut().find(|t| Some(t.id) == target_tab_id)
+                            {
+                                tab.title = "Extraction Failed".to_string();
                                 tab.reader_metadata = Some(ReaderPageMetadata::new_error(
                                     &url_for_idle,
                                     &raw_error_str,
@@ -5183,12 +6658,27 @@ pub mod ui {
                             }
                         }
 
-                        title_clone.set_text("Unable to Reach Gateway");
-                        meta_clone.set_text(&format!(
-                            "URL: {url_for_idle} · Status: Error (fail-closed)"
-                        ));
+                        if let Some(ref lbl) = title_lbl_for_idle {
+                            lbl.set_text("Extraction Failed");
+                            lbl.set_tooltip_text(Some(&format!(
+                                "Extraction Failed: {url_for_idle}"
+                            )));
+                        }
 
-                        let primary_msg = "The Resilient Gateway could not be reached through the configured MasterDNS tunnel.\n\n\
+                        let (err_heading, primary_msg) = match e {
+                            ClientError::Gateway { status: 401, .. } => (
+                                "Gateway Authentication Failed",
+                                "The Resilient Gateway rejected the request with HTTP 401 Unauthorized.\n\n\
+Check your Gateway Bearer token in Settings -> Resilient Gateway or MEWSER_GATEWAY_AUTH_TOKEN.",
+                            ),
+                            ClientError::Gateway { .. } => (
+                                "Gateway Extraction Failed",
+                                "The Resilient Gateway reached your server over the tunnel, but the target site could not be extracted.\n\n\
+Expand 'Technical Diagnostics & Raw Details' below for the exact HTTP/Gateway error.",
+                            ),
+                            _ => (
+                                "Unable to Reach Gateway",
+                                "The Resilient Gateway could not be reached through the configured MasterDNS tunnel.\n\n\
 Possible Causes:\n\
 • The MasterDNS tunnel connection is offline or restarting.\n\
 • Upstream DNS tunnel queries could not reach the server.\n\
@@ -5198,7 +6688,14 @@ In accordance with Mewser's fail-closed routing invariants, direct network conne
 Troubleshooting Suggestions:\n\
 1. Verify MasterDNS tunnel connection in toolbar or Profile Manager.\n\
 2. Check your active profile configuration and resolver health.\n\
-3. Expand 'Technical Diagnostics & Raw Details' below for low-level connection diagnostics.";
+3. Expand 'Technical Diagnostics & Raw Details' below for low-level connection diagnostics.",
+                            ),
+                        };
+
+                        title_clone.set_text(err_heading);
+                        meta_clone.set_text(&format!(
+                            "URL: {url_for_idle} · Status: Error (fail-closed)"
+                        ));
 
                         buffer_clone.set_text(primary_msg);
 
@@ -5238,6 +6735,9 @@ Troubleshooting Suggestions:\n\
                 }
                 glib::ControlFlow::Break
             } else {
+                if let Some(ref pb) = progress_bar_for_idle {
+                    pb.pulse();
+                }
                 glib::ControlFlow::Continue
             }
         });
@@ -6223,14 +7723,10 @@ Troubleshooting Suggestions:\n\
                         );
 
                         if ui_state.is_fully_connected {
-                            card_badge_lbl.set_markup(
-                                "<span foreground=\"#10b981\" background=\"#064e3b\" font_weight=\"bold\"> ● Connected </span>",
-                            );
+                            apply_status_badge(&card_badge_lbl, "badge-success", "● Connected");
                             card_badge_lbl.show();
                         } else if ui_state.is_listener_ready_unverified {
-                            card_badge_lbl.set_markup(
-                                "<span foreground=\"#38bdf8\" background=\"#0c4a6e\" font_weight=\"bold\"> ● Ready </span>",
-                            );
+                            apply_status_badge(&card_badge_lbl, "badge-info", "● Ready");
                             card_badge_lbl.show();
                         } else {
                             card_badge_lbl.hide();
@@ -6339,9 +7835,13 @@ Troubleshooting Suggestions:\n\
                             let _ = store_inner.borrow_mut().select_profile(&pid);
                             *viewed_inner.borrow_mut() = Some(pid.clone());
                             load_f();
-                            if let Some(ref f) = *pop_f.borrow() {
-                                f();
-                            }
+                            let pop_cell_c = Rc::clone(&pop_f);
+                            glib::idle_add_local(move || {
+                                if let Some(ref f) = *pop_cell_c.borrow() {
+                                    f();
+                                }
+                                glib::ControlFlow::Break
+                            });
                         });
                     }
                     top_row.pack_start(&status_btn, false, false, 0);
@@ -6409,9 +7909,8 @@ Troubleshooting Suggestions:\n\
             let viewed_c = Rc::clone(&viewed_id_rc);
             let in_switch_c = Rc::clone(&in_switch);
             let list_ids_c = Rc::clone(&list_profile_ids);
-            let pop_f = Rc::clone(&pop_cell);
 
-            profile_list.connect_row_selected(move |_lb, row_opt| {
+            profile_list.connect_row_selected(move |lb, row_opt| {
                 if *in_switch_c.borrow() {
                     return;
                 }
@@ -6424,8 +7923,21 @@ Troubleshooting Suggestions:\n\
                                 save_form_c();
                                 *viewed_c.borrow_mut() = Some(target_id.clone());
                                 load_form_c();
-                                if let Some(ref f) = *pop_f.borrow() {
-                                    f();
+                                for child in lb.children() {
+                                    if let Ok(r) = child.downcast::<gtk::ListBoxRow>() {
+                                        let is_sel = &r == row;
+                                        if let Some(card_box) = r.child() {
+                                            if is_sel {
+                                                card_box
+                                                    .style_context()
+                                                    .add_class("profile-card-active");
+                                            } else {
+                                                card_box
+                                                    .style_context()
+                                                    .remove_class("profile-card-active");
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -6445,10 +7957,14 @@ Troubleshooting Suggestions:\n\
                 save_form_c();
                 if let Some(ref vid) = *viewed_c.borrow() {
                     let _ = store_c.borrow_mut().select_profile(vid);
-                    if let Some(ref f) = *pop_f.borrow() {
-                        f();
-                    }
                     load_form_c();
+                    let pop_cell_c = Rc::clone(&pop_f);
+                    glib::idle_add_local(move || {
+                        if let Some(ref f) = *pop_cell_c.borrow() {
+                            f();
+                        }
+                        glib::ControlFlow::Break
+                    });
                 }
             });
         }
@@ -6949,7 +8465,7 @@ Troubleshooting Suggestions:\n\
         beh_card.style_context().add_class("profile-editor-card");
 
         let beh_title = gtk::Label::new(None);
-        beh_title.set_markup("<b>Deterministic Routing Behavior</b>");
+        beh_title.set_markup("<b>Routing Rules</b>");
         beh_title.set_halign(gtk::Align::Start);
         beh_title.style_context().add_class("form-label");
         beh_card.pack_start(&beh_title, false, false, 0);
@@ -6965,41 +8481,6 @@ Troubleshooting Suggestions:\n\
         beh_text.set_halign(gtk::Align::Start);
         beh_card.pack_start(&beh_text, false, false, 0);
         tab2_vbox.pack_start(&beh_card, false, false, 0);
-
-        // 4. SSRF Defense Status Card
-        let ssrf_card = gtk::Box::new(gtk::Orientation::Vertical, 6);
-        ssrf_card.style_context().add_class("profile-editor-card");
-
-        let ssrf_header = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-        let ssrf_title = gtk::Label::new(None);
-        ssrf_title.set_markup("<b>SSRF Defense</b>");
-        ssrf_title.set_halign(gtk::Align::Start);
-        ssrf_title.style_context().add_class("form-label");
-        ssrf_header.pack_start(&ssrf_title, true, true, 0);
-
-        let ssrf_active = mewser_core::policy::is_restricted_ip(std::net::IpAddr::V4(
-            std::net::Ipv4Addr::new(127, 0, 0, 1),
-        ));
-        let ssrf_val = gtk::Label::new(None);
-        if ssrf_active {
-            ssrf_val.set_markup("<span foreground=\"#10b981\" background=\"#064e3b\" font_weight=\"bold\" font_size=\"8.5pt\"> ● Active (Hardened) </span>");
-        } else {
-            ssrf_val.set_markup("<span foreground=\"#ef4444\" background=\"#450a0a\" font_weight=\"bold\" font_size=\"8.5pt\"> ⚠ Inactive </span>");
-        }
-        ssrf_val.style_context().add_class("routing-badge-ssrf");
-        ssrf_header.pack_start(&ssrf_val, false, false, 0);
-        ssrf_card.pack_start(&ssrf_header, false, false, 0);
-
-        let ssrf_desc = gtk::Label::new(None);
-        ssrf_desc.set_markup(
-            "<span foreground=\"#94a3b8\" font_size=\"8.5pt\">\
-            Enforced policy strictly blocks private (10/8, 172.16/12, 192.168/16), loopback (127/8, ::1, localhost), link-local (169.254/16, fe80::/10), and cloud metadata (169.254.169.254, metadata.google.internal) targets.\
-            </span>"
-        );
-        ssrf_desc.set_line_wrap(true);
-        ssrf_desc.set_halign(gtk::Align::Start);
-        ssrf_card.pack_start(&ssrf_desc, false, false, 0);
-        tab2_vbox.pack_start(&ssrf_card, false, false, 0);
 
         // Validation & Refresh Wiring for Direct Domains
         let validate_pending_domain = {
@@ -7093,7 +8574,7 @@ Troubleshooting Suggestions:\n\
                         type_badge.style_context().add_class("routing-badge-exact");
                         row.pack_start(&type_badge, false, false, 0);
 
-                        let del_btn = gtk::Button::with_label("✕");
+                        let del_btn = symbolic_button("window-close-symbolic", "Remove rule");
                         del_btn.style_context().add_class("btn-card-action");
                         del_btn.style_context().add_class("btn-destructive");
                         del_btn.set_tooltip_text(Some(&format!(
@@ -7253,7 +8734,7 @@ Troubleshooting Suggestions:\n\
                         type_badge.style_context().add_class("routing-badge-suffix");
                         row.pack_start(&type_badge, false, false, 0);
 
-                        let del_btn = gtk::Button::with_label("✕");
+                        let del_btn = symbolic_button("window-close-symbolic", "Remove rule");
                         del_btn.style_context().add_class("btn-card-action");
                         del_btn.style_context().add_class("btn-destructive");
                         del_btn.set_tooltip_text(Some(&format!(
@@ -7343,11 +8824,11 @@ Troubleshooting Suggestions:\n\
         stack.add_named(&tab2_scroll, "routing");
 
         // --- TAB 3: Resilient Gateway ---
-        let tab3_vbox = gtk::Box::new(gtk::Orientation::Vertical, 10);
-        tab3_vbox.set_margin_start(16);
-        tab3_vbox.set_margin_end(16);
-        tab3_vbox.set_margin_top(12);
-        tab3_vbox.set_margin_bottom(16);
+        let tab3_vbox = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        tab3_vbox.set_margin_start(14);
+        tab3_vbox.set_margin_end(14);
+        tab3_vbox.set_margin_top(8);
+        tab3_vbox.set_margin_bottom(10);
 
         // Header: Title & Subtitle
         let tab3_header_vbox = gtk::Box::new(gtk::Orientation::Vertical, 2);
@@ -7371,7 +8852,7 @@ Troubleshooting Suggestions:\n\
 
         let ep_header = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         let ep_title = gtk::Label::new(None);
-        ep_title.set_markup("<b>Gateway Service Endpoint</b>");
+        ep_title.set_markup("<b>Gateway Endpoint</b>");
         ep_title.set_halign(gtk::Align::Start);
         ep_title.style_context().add_class("form-label");
         ep_header.pack_start(&ep_title, true, true, 0);
@@ -7446,9 +8927,6 @@ Troubleshooting Suggestions:\n\
         auth_header.pack_start(&auth_title, true, true, 0);
 
         let auth_status_badge = gtk::Label::new(None);
-        auth_status_badge
-            .style_context()
-            .add_class("routing-badge-ssrf");
         auth_header.pack_start(&auth_status_badge, false, false, 0);
         auth_card.pack_start(&auth_header, false, false, 0);
 
@@ -7464,7 +8942,7 @@ Troubleshooting Suggestions:\n\
         ));
         token_row.pack_start(&gw_token_entry, true, true, 0);
 
-        let reveal_token_btn = gtk::Button::with_label("👁 Reveal");
+        let reveal_token_btn = gtk::Button::with_label("Reveal");
         reveal_token_btn
             .style_context()
             .add_class("btn-card-action");
@@ -7487,56 +8965,54 @@ Troubleshooting Suggestions:\n\
             let auth_status_badge = auth_status_badge.clone();
             let auth_desc = auth_desc.clone();
             let vault_consent = current.vault_file_consent;
+            let has_dev_env_token = current.effective_gateway_token().1
+                == crate::state::GatewayTokenSource::Environment;
             move || {
                 let text = gw_token_entry.text().to_string();
                 let trimmed = text.trim();
+                let has_proc_env_token = std::env::var(mewser_cli::ENV_GATEWAY_AUTH_TOKEN)
+                    .map(|t| !t.trim().is_empty())
+                    .unwrap_or(false);
                 if !trimmed.is_empty() {
                     if vault_consent {
-                        auth_status_badge.set_markup(
-                            "<span foreground=\"#10b981\" background=\"#064e3b\" font_weight=\"bold\" font_size=\"8.5pt\"> ● Configured (Vault) </span>",
+                        apply_status_badge(
+                            &auth_status_badge,
+                            "badge-success",
+                            "● Configured (Vault)",
                         );
                         auth_desc.set_markup(
                             "<span foreground=\"#94a3b8\" font_size=\"8.5pt\">\
-                            <span foreground=\"#10b981\">✓ Authenticated (Vault)</span> — Token is stored in local vault (<tt>~/.config/mewser/.vault.json</tt>, permissions 0600) and never saved to <tt>desktop_settings.json</tt>.\
+                            <span foreground=\"#34d399\">✓ Authenticated (Vault)</span> — Token is stored in local vault (<tt>~/.config/mewser/.vault.json</tt>, permissions 0600) and never saved to <tt>desktop_settings.json</tt>.\
                             </span>",
                         );
                     } else {
-                        auth_status_badge.set_markup(
-                            "<span foreground=\"#38bdf8\" background=\"#0c4a6e\" font_weight=\"bold\" font_size=\"8.5pt\"> ● Configured (Session Memory) </span>",
+                        apply_status_badge(
+                            &auth_status_badge,
+                            "badge-info",
+                            "● Configured (Session Memory)",
                         );
                         auth_desc.set_markup(
                             "<span foreground=\"#94a3b8\" font_size=\"8.5pt\">\
-                            <span foreground=\"#38bdf8\">✓ Authenticated (Session)</span> — Token is held in memory for this session only (vault consent disabled). Will not persist across restarts.\
+                            <span foreground=\"#7dd3fc\">✓ Authenticated (Session)</span> — Token is held in memory for this session only (vault consent disabled). Will not persist across restarts.\
                             </span>",
                         );
                     }
-                } else if let Ok(env_tok) = std::env::var(mewser_cli::ENV_GATEWAY_AUTH_TOKEN) {
-                    if !env_tok.trim().is_empty() {
-                        auth_status_badge.set_markup(
-                            "<span foreground=\"#a855f7\" background=\"#3b0764\" font_weight=\"bold\" font_size=\"8.5pt\"> ● Configured (Environment) </span>",
-                        );
-                        auth_desc.set_markup(
-                            "<span foreground=\"#94a3b8\" font_size=\"8.5pt\">\
-                            <span foreground=\"#a855f7\">✓ Authenticated (Env)</span> — Bearer token provided via environment variable <tt>MEWSER_GATEWAY_AUTH_TOKEN</tt>. Enter a token above to override.\
-                            </span>",
-                        );
-                    } else {
-                        auth_status_badge.set_markup(
-                            "<span foreground=\"#ef4444\" background=\"#450a0a\" font_weight=\"bold\" font_size=\"8.5pt\"> ⚠ Missing </span>",
-                        );
-                        auth_desc.set_markup(
-                            "<span foreground=\"#94a3b8\" font_size=\"8.5pt\">\
-                            <span foreground=\"#ef4444\">⚠ Unauthenticated</span> — No authentication token configured. Authenticated Gateway instances will reject extraction requests with HTTP 401 Unauthorized.\
-                            </span>",
-                        );
-                    }
-                } else {
-                    auth_status_badge.set_markup(
-                        "<span foreground=\"#ef4444\" background=\"#450a0a\" font_weight=\"bold\" font_size=\"8.5pt\"> ⚠ Missing </span>",
+                } else if has_proc_env_token || has_dev_env_token {
+                    apply_status_badge(
+                        &auth_status_badge,
+                        "badge-info",
+                        "● Configured (Environment)",
                     );
                     auth_desc.set_markup(
                         "<span foreground=\"#94a3b8\" font_size=\"8.5pt\">\
-                        <span foreground=\"#ef4444\">⚠ Unauthenticated</span> — No authentication token configured. Authenticated Gateway instances will reject extraction requests with HTTP 401 Unauthorized.\
+                        <span foreground=\"#7dd3fc\">✓ Authenticated (Env)</span> — Bearer token provided via environment configuration (<tt>MEWSER_GATEWAY_AUTH_TOKEN</tt>). Enter a token above to override.\
+                        </span>",
+                    );
+                } else {
+                    apply_status_badge(&auth_status_badge, "badge-danger", "⚠ Missing");
+                    auth_desc.set_markup(
+                        "<span foreground=\"#94a3b8\" font_size=\"8.5pt\">\
+                        <span foreground=\"#f87171\">⚠ Missing Token</span> — Enter your Gateway Bearer token above to enable Resilient Text extraction.\
                         </span>",
                     );
                 }
@@ -7550,9 +9026,9 @@ Troubleshooting Suggestions:\n\
                 let is_vis = gtk::prelude::EntryExt::is_visible(&gw_token_entry);
                 gw_token_entry.set_visibility(!is_vis);
                 if !is_vis {
-                    btn_clone.set_label("🔒 Hide");
+                    btn_clone.set_label("Hide");
                 } else {
-                    btn_clone.set_label("👁 Reveal");
+                    btn_clone.set_label("Reveal");
                 }
             });
         }
@@ -7639,10 +9115,7 @@ Troubleshooting Suggestions:\n\
         stat_header.pack_start(&stat_title, true, true, 0);
 
         let stat_badge = gtk::Label::new(None);
-        stat_badge.set_markup(
-            "<span foreground=\"#38bdf8\" background=\"#0c4a6e\" font_weight=\"bold\" font_size=\"8.5pt\"> ● Configuration Ready </span>",
-        );
-        stat_badge.style_context().add_class("routing-badge-ssrf");
+        apply_status_badge(&stat_badge, "badge-info", "● Configuration Ready");
         stat_header.pack_start(&stat_badge, false, false, 0);
         stat_card.pack_start(&stat_header, false, false, 0);
 
@@ -7658,31 +9131,6 @@ Troubleshooting Suggestions:\n\
         stat_card.pack_start(&test_gw_box, false, false, 0);
 
         tab3_vbox.pack_start(&stat_card, false, false, 0);
-
-        // 5. Extraction Pipeline & Security Invariants Card
-        let disc_card = gtk::Box::new(gtk::Orientation::Vertical, 6);
-        disc_card.style_context().add_class("profile-editor-card");
-
-        let disc_title = gtk::Label::new(None);
-        disc_title.set_markup("<b>Extraction Pipeline &amp; Security Invariants</b>");
-        disc_title.set_halign(gtk::Align::Start);
-        disc_title.style_context().add_class("form-label");
-        disc_card.pack_start(&disc_title, false, false, 0);
-
-        let disc_text = gtk::Label::new(None);
-        disc_text.set_markup(
-            "<span foreground=\"#94a3b8\" font_size=\"8.5pt\">\
-            • <b>Self-Hosted Infrastructure:</b> Mewser connects exclusively to your self-hosted Gateway instance. No developer VPS or centralized proxy is ever used as a release default.\n\
-            • <b>End-to-End Tunneling:</b> Resilient Text extraction requests are routed through the active MasterDNS tunnel directly to your Gateway; direct fallback is strictly forbidden.\n\
-            • <b>Server SSRF Defense:</b> The Gateway validates all target URLs, verifies HTTPS certificates, and denies requests to private, loopback, link-local, or cloud metadata IP ranges.\n\
-            • <b>Credential Isolation:</b> Authentication tokens are loaded strictly from the process environment and are never serialized into desktop configuration files.\
-            </span>",
-        );
-        disc_text.set_line_wrap(true);
-        disc_text.set_halign(gtk::Align::Start);
-        disc_card.pack_start(&disc_text, false, false, 0);
-
-        tab3_vbox.pack_start(&disc_card, false, false, 0);
 
         // Wrap tab3_vbox in ScrolledWindow for responsive 720x500 scrolling
         let tab3_scroll = gtk::ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
@@ -7703,22 +9151,18 @@ Troubleshooting Suggestions:\n\
                     Ok(_) => {
                         ep_err_lbl.hide();
                         gw_entry.style_context().remove_class("entry-error");
-                        stat_badge.set_markup(
-                            "<span foreground=\"#38bdf8\" background=\"#0c4a6e\" font_weight=\"bold\" font_size=\"8.5pt\"> ● Configuration Ready </span>",
-                        );
+                        apply_status_badge(&stat_badge, "badge-info", "● Configuration Ready");
                         gw_valid.set(true);
                         update_sens();
                         true
                     }
                     Err(err_msg) => {
                         ep_err_lbl.set_markup(&format!(
-                            "<span foreground=\"#ef4444\" font_size=\"8.5pt\">⚠ {err_msg}</span>"
+                            "<span foreground=\"#f87171\" font_size=\"8.5pt\">⚠ {err_msg}</span>"
                         ));
                         ep_err_lbl.show();
                         gw_entry.style_context().add_class("entry-error");
-                        stat_badge.set_markup(
-                            "<span foreground=\"#ef4444\" background=\"#450a0a\" font_weight=\"bold\" font_size=\"8.5pt\"> ⚠ Invalid Endpoint </span>",
-                        );
+                        apply_status_badge(&stat_badge, "badge-danger", "⚠ Invalid Endpoint");
                         gw_valid.set(false);
                         update_sens();
                         false
@@ -7748,19 +9192,19 @@ Troubleshooting Suggestions:\n\
                 let validated = match validate_gateway_endpoint(&raw_addr) {
                     Ok(v) => v,
                     Err(_) => {
-                        stat_badge_clone.set_markup(
-                            "<span foreground=\"#ef4444\" background=\"#450a0a\" font_weight=\"bold\" font_size=\"8.5pt\"> ⚠ Invalid Endpoint </span>",
+                        apply_status_badge(
+                            &stat_badge_clone,
+                            "badge-danger",
+                            "⚠ Invalid Endpoint",
                         );
                         test_gw_res_lbl_clone.set_markup(
-                            "<span foreground=\"#ef4444\" font_size=\"8.5pt\">Cannot test: Gateway endpoint is invalid</span>",
+                            "<span foreground=\"#f87171\" font_size=\"8.5pt\">Cannot test: Gateway endpoint is invalid</span>",
                         );
                         return;
                     }
                 };
 
-                stat_badge_clone.set_markup(
-                    "<span foreground=\"#f59e0b\" background=\"#78350f\" font_weight=\"bold\" font_size=\"8.5pt\"> ⏳ Checking... </span>",
-                );
+                apply_status_badge(&stat_badge_clone, "badge-warning", "⏳ Checking...");
                 test_gw_res_lbl_clone.set_markup(
                     "<span foreground=\"#94a3b8\" font_size=\"8.5pt\">Probing /health endpoint...</span>",
                 );
@@ -7776,30 +9220,24 @@ Troubleshooting Suggestions:\n\
                 let res_lbl_c = test_gw_res_lbl_clone.clone();
                 let badge_c = stat_badge_clone.clone();
 
-                glib::idle_add_local(move || {
+                glib::timeout_add_local(Duration::from_millis(50), move || {
                     if let Ok(outcome) = rx.try_recv() {
                         if outcome.success {
-                            badge_c.set_markup(
-                                "<span foreground=\"#10b981\" background=\"#064e3b\" font_weight=\"bold\" font_size=\"8.5pt\"> ● Available </span>",
-                            );
+                            apply_status_badge(&badge_c, "badge-success", "● Available");
                             res_lbl_c.set_markup(&format!(
-                                "<span foreground=\"#10b981\" font_size=\"8.5pt\">{}</span>",
+                                "<span foreground=\"#34d399\" font_size=\"8.5pt\">{}</span>",
                                 outcome.message
                             ));
                         } else if outcome.auth_failed {
-                            badge_c.set_markup(
-                                "<span foreground=\"#f59e0b\" background=\"#78350f\" font_weight=\"bold\" font_size=\"8.5pt\"> ⚠ Auth Failed </span>",
-                            );
+                            apply_status_badge(&badge_c, "badge-warning", "⚠ Auth Failed");
                             res_lbl_c.set_markup(&format!(
-                                "<span foreground=\"#f59e0b\" font_size=\"8.5pt\">{}</span>",
+                                "<span foreground=\"#fbbf24\" font_size=\"8.5pt\">{}</span>",
                                 outcome.message
                             ));
                         } else {
-                            badge_c.set_markup(
-                                "<span foreground=\"#ef4444\" background=\"#450a0a\" font_weight=\"bold\" font_size=\"8.5pt\"> ✗ Unavailable </span>",
-                            );
+                            apply_status_badge(&badge_c, "badge-danger", "✗ Unavailable");
                             res_lbl_c.set_markup(&format!(
-                                "<span foreground=\"#ef4444\" font_size=\"8.5pt\">{}</span>",
+                                "<span foreground=\"#f87171\" font_size=\"8.5pt\">{}</span>",
                                 outcome.message
                             ));
                         }
@@ -7976,11 +9414,9 @@ Troubleshooting Suggestions:\n\
             } else if gw_test_mode == "invalid" {
                 gw_entry.set_text("http://192.168.1.50:4040/extract");
             } else if gw_test_mode == "status" {
-                stat_badge.set_markup(
-                    "<span foreground=\"#10b981\" background=\"#064e3b\" font_weight=\"bold\" font_size=\"8.5pt\"> ● Available </span>",
-                );
+                apply_status_badge(&stat_badge, "badge-success", "● Available");
                 test_gw_res_lbl.set_markup(
-                    "<span foreground=\"#10b981\" font_size=\"8.5pt\">✓ Gateway OK (HTTP 200 — extraction service reachable)</span>",
+                    "<span foreground=\"#34d399\" font_size=\"8.5pt\">✓ Gateway OK (HTTP 200 — extraction service reachable)</span>",
                 );
             }
         }
@@ -8077,6 +9513,31 @@ Troubleshooting Suggestions:\n\
         gen_vault_switch.set_valign(gtk::Align::Center);
         vault_row.pack_end(&gen_vault_switch, false, false, 0);
         card1.pack_start(&vault_row, false, false, 4);
+
+        // Row 3: Default Search Provider
+        let search_row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+        let search_text_box = gtk::Box::new(gtk::Orientation::Vertical, 2);
+        let search_lbl = gtk::Label::new(None);
+        search_lbl.set_markup("<b>Default Search Provider</b>");
+        search_lbl.set_halign(gtk::Align::Start);
+        search_text_box.pack_start(&search_lbl, false, false, 0);
+        let search_desc = gtk::Label::new(Some(
+            "Search engine used when entering search queries in the address bar (Google, DuckDuckGo, Bing).",
+        ));
+        search_desc.set_halign(gtk::Align::Start);
+        search_desc.set_line_wrap(true);
+        search_desc.style_context().add_class("home-subtitle");
+        search_text_box.pack_start(&search_desc, false, false, 0);
+        search_row.pack_start(&search_text_box, true, true, 0);
+
+        let search_combo = gtk::ComboBoxText::new();
+        search_combo.append(Some("google"), "Google");
+        search_combo.append(Some("duckduckgo"), "DuckDuckGo");
+        search_combo.append(Some("bing"), "Bing");
+        search_combo.set_active_id(Some(current.search_provider.id_str()));
+        search_combo.set_valign(gtk::Align::Center);
+        search_row.pack_end(&search_combo, false, false, 0);
+        card1.pack_start(&search_row, false, false, 4);
 
         tab4_vbox.pack_start(&card1, false, false, 0);
 
@@ -8186,13 +9647,9 @@ Troubleshooting Suggestions:\n\
         let pass_box = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         let proxy_pass_badge = gtk::Label::new(None);
         if !current.proxy_pass.is_empty() {
-            proxy_pass_badge.set_markup(
-                "<span foreground=\"#10b981\" background=\"#064e3b\" font_weight=\"bold\" font_size=\"8.5pt\"> ● Configured </span>",
-            );
+            apply_status_badge(&proxy_pass_badge, "badge-success", "● Configured");
         } else {
-            proxy_pass_badge.set_markup(
-                "<span foreground=\"#94a3b8\" background=\"#1e293b\" font_weight=\"bold\" font_size=\"8.5pt\"> ○ None </span>",
-            );
+            apply_status_badge(&proxy_pass_badge, "badge-neutral", "○ None");
         }
         pass_box.pack_start(&proxy_pass_badge, false, false, 0);
 
@@ -8207,178 +9664,6 @@ Troubleshooting Suggestions:\n\
 
         card2.pack_start(&ep_grid, false, false, 0);
         tab4_vbox.pack_start(&card2, false, false, 0);
-
-        // === CARD 3: Configuration Storage & Paths ===
-        let card3 = gtk::Box::new(gtk::Orientation::Vertical, 10);
-        card3.style_context().add_class("profile-editor-card");
-
-        let c3_title_box = gtk::Box::new(gtk::Orientation::Vertical, 2);
-        let c3_title = gtk::Label::new(None);
-        c3_title.set_markup("<b>Configuration Storage &amp; Paths</b>");
-        c3_title.set_halign(gtk::Align::Start);
-        c3_title.style_context().add_class("section-title");
-        c3_title_box.pack_start(&c3_title, false, false, 0);
-
-        let c3_sub = gtk::Label::new(Some(
-            "On-disk location of application configuration, profiles, and encrypted secrets.",
-        ));
-        c3_sub.set_halign(gtk::Align::Start);
-        c3_sub.set_line_wrap(true);
-        c3_sub.style_context().add_class("home-subtitle");
-        c3_title_box.pack_start(&c3_sub, false, false, 0);
-        card3.pack_start(&c3_title_box, false, false, 0);
-
-        // Path Item 1: Settings File
-        let s_path_row = gtk::Box::new(gtk::Orientation::Vertical, 2);
-        let s_path_top = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-        let s_path_title = gtk::Label::new(None);
-        s_path_title.set_markup("<b>Desktop Settings File:</b>");
-        s_path_title.set_halign(gtk::Align::Start);
-        s_path_top.pack_start(&s_path_title, false, false, 0);
-
-        let s_path_badge = gtk::Label::new(None);
-        s_path_badge.set_markup(
-            "<span foreground=\"#10b981\" background=\"#064e3b\" font_weight=\"bold\" font_size=\"8.5pt\"> ● Active </span>",
-        );
-        s_path_top.pack_end(&s_path_badge, false, false, 0);
-        s_path_row.pack_start(&s_path_top, false, false, 0);
-
-        let s_path_val = crate::state::get_settings_file_path()
-            .map(|p| p.display().to_string())
-            .unwrap_or_else(|| "~/.config/mewser/desktop_settings.json".to_string());
-        let s_path_lbl = gtk::Label::new(None);
-        s_path_lbl.set_markup(&format!(
-            "<span foreground=\"#94a3b8\" font_family=\"monospace\" font_size=\"8.5pt\">{}</span>",
-            glib::markup_escape_text(&s_path_val)
-        ));
-        s_path_lbl.set_halign(gtk::Align::Start);
-        s_path_lbl.set_line_wrap(true);
-        s_path_row.pack_start(&s_path_lbl, false, false, 0);
-        card3.pack_start(&s_path_row, false, false, 2);
-
-        // Path Item 2: Secret Vault File
-        let v_path_row = gtk::Box::new(gtk::Orientation::Vertical, 2);
-        let v_path_top = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-        let v_path_title = gtk::Label::new(None);
-        v_path_title.set_markup("<b>Profile Encryption Key Vault:</b>");
-        v_path_title.set_halign(gtk::Align::Start);
-        v_path_top.pack_start(&v_path_title, false, false, 0);
-
-        let vault_status_badge = gtk::Label::new(None);
-        if current.vault_file_consent {
-            vault_status_badge.set_markup(
-                "<span foreground=\"#10b981\" background=\"#064e3b\" font_weight=\"bold\" font_size=\"8.5pt\"> ● Enabled </span>",
-            );
-        } else {
-            vault_status_badge.set_markup(
-                "<span foreground=\"#94a3b8\" background=\"#1e293b\" font_weight=\"bold\" font_size=\"8.5pt\"> ○ Ephemeral Memory </span>",
-            );
-        }
-        v_path_top.pack_end(&vault_status_badge, false, false, 0);
-        v_path_row.pack_start(&v_path_top, false, false, 0);
-
-        let v_path_val = crate::state::get_secrets_file_path()
-            .map(|p| p.display().to_string())
-            .unwrap_or_else(|| "~/.config/mewser/.vault.json".to_string());
-        let v_path_lbl = gtk::Label::new(None);
-        v_path_lbl.set_markup(&format!(
-            "<span foreground=\"#94a3b8\" font_family=\"monospace\" font_size=\"8.5pt\">{}</span>",
-            glib::markup_escape_text(&v_path_val)
-        ));
-        v_path_lbl.set_halign(gtk::Align::Start);
-        v_path_lbl.set_line_wrap(true);
-        v_path_row.pack_start(&v_path_lbl, false, false, 0);
-        card3.pack_start(&v_path_row, false, false, 2);
-
-        tab4_vbox.pack_start(&card3, false, false, 0);
-
-        // === CARD 4: Security & Architectural Guarantees ===
-        let card4 = gtk::Box::new(gtk::Orientation::Vertical, 10);
-        card4.style_context().add_class("profile-editor-card");
-
-        let c4_title_box = gtk::Box::new(gtk::Orientation::Vertical, 2);
-        let c4_title = gtk::Label::new(None);
-        c4_title.set_markup("<b>Security &amp; Architectural Guarantees</b>");
-        c4_title.set_halign(gtk::Align::Start);
-        c4_title.style_context().add_class("section-title");
-        c4_title_box.pack_start(&c4_title, false, false, 0);
-
-        let c4_sub = gtk::Label::new(Some(
-            "Core invariants enforced across runtime boundaries. Non-configurable to prevent data leakage.",
-        ));
-        c4_sub.set_halign(gtk::Align::Start);
-        c4_sub.set_line_wrap(true);
-        c4_sub.style_context().add_class("home-subtitle");
-        c4_title_box.pack_start(&c4_sub, false, false, 0);
-        card4.pack_start(&c4_title_box, false, false, 0);
-
-        // Invariant 1: Server SSRF Defense
-        let inv1_box = gtk::Box::new(gtk::Orientation::Vertical, 2);
-        let inv1_top = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-        let inv1_title = gtk::Label::new(None);
-        inv1_title.set_markup("<b>Server SSRF Defense</b>");
-        inv1_title.set_halign(gtk::Align::Start);
-        inv1_top.pack_start(&inv1_title, false, false, 0);
-        let inv1_badge = gtk::Label::new(None);
-        inv1_badge.set_markup(
-            "<span foreground=\"#10b981\" background=\"#064e3b\" font_weight=\"bold\" font_size=\"8.5pt\"> ● Enforced (Hardened) </span>",
-        );
-        inv1_top.pack_end(&inv1_badge, false, false, 0);
-        inv1_box.pack_start(&inv1_top, false, false, 0);
-        let inv1_desc = gtk::Label::new(Some(
-            "Gateway and client strictly reject RFC 1918 private IPs, loopback, link-local, and cloud metadata (169.254.169.254).",
-        ));
-        inv1_desc.set_halign(gtk::Align::Start);
-        inv1_desc.set_line_wrap(true);
-        inv1_desc.style_context().add_class("home-subtitle");
-        inv1_box.pack_start(&inv1_desc, false, false, 0);
-        card4.pack_start(&inv1_box, false, false, 2);
-
-        // Invariant 2: Fail-Closed Routing
-        let inv2_box = gtk::Box::new(gtk::Orientation::Vertical, 2);
-        let inv2_top = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-        let inv2_title = gtk::Label::new(None);
-        inv2_title.set_markup("<b>Fail-Closed Routing</b>");
-        inv2_title.set_halign(gtk::Align::Start);
-        inv2_top.pack_start(&inv2_title, false, false, 0);
-        let inv2_badge = gtk::Label::new(None);
-        inv2_badge.set_markup(
-            "<span foreground=\"#10b981\" background=\"#064e3b\" font_weight=\"bold\" font_size=\"8.5pt\"> ● Enforced (Fail-Closed) </span>",
-        );
-        inv2_top.pack_end(&inv2_badge, false, false, 0);
-        inv2_box.pack_start(&inv2_top, false, false, 0);
-        let inv2_desc = gtk::Label::new(Some(
-            "Tunneled destinations never silently fall back to direct internet connections if the tunnel is offline.",
-        ));
-        inv2_desc.set_halign(gtk::Align::Start);
-        inv2_desc.set_line_wrap(true);
-        inv2_desc.style_context().add_class("home-subtitle");
-        inv2_box.pack_start(&inv2_desc, false, false, 0);
-        card4.pack_start(&inv2_box, false, false, 2);
-
-        // Invariant 3: Credential Isolation
-        let inv3_box = gtk::Box::new(gtk::Orientation::Vertical, 2);
-        let inv3_top = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-        let inv3_title = gtk::Label::new(None);
-        inv3_title.set_markup("<b>Credential Isolation</b>");
-        inv3_title.set_halign(gtk::Align::Start);
-        inv3_top.pack_start(&inv3_title, false, false, 0);
-        let inv3_badge = gtk::Label::new(None);
-        inv3_badge.set_markup(
-            "<span foreground=\"#10b981\" background=\"#064e3b\" font_weight=\"bold\" font_size=\"8.5pt\"> ● Enforced (Zero Leakage) </span>",
-        );
-        inv3_top.pack_end(&inv3_badge, false, false, 0);
-        inv3_box.pack_start(&inv3_top, false, false, 0);
-        let inv3_desc = gtk::Label::new(Some(
-            "Passwords and MasterDNS encryption keys are never displayed in plaintext or sent over unencrypted channels.",
-        ));
-        inv3_desc.set_halign(gtk::Align::Start);
-        inv3_desc.set_line_wrap(true);
-        inv3_desc.style_context().add_class("home-subtitle");
-        inv3_box.pack_start(&inv3_desc, false, false, 0);
-        card4.pack_start(&inv3_box, false, false, 2);
-
-        tab4_vbox.pack_start(&card4, false, false, 0);
 
         tab4_scroll.add(&tab4_vbox);
         stack.add_named(&tab4_scroll, "general");
@@ -8405,39 +9690,19 @@ Troubleshooting Suggestions:\n\
 
         {
             let vault_consent_chk = vault_consent_chk.clone();
-            let vault_badge = vault_status_badge.clone();
             gen_vault_switch.connect_active_notify(move |sw| {
                 let is_act = sw.is_active();
                 if vault_consent_chk.is_active() != is_act {
                     vault_consent_chk.set_active(is_act);
                 }
-                if is_act {
-                    vault_badge.set_markup(
-                        "<span foreground=\"#10b981\" background=\"#064e3b\" font_weight=\"bold\" font_size=\"8.5pt\"> ● Enabled </span>",
-                    );
-                } else {
-                    vault_badge.set_markup(
-                        "<span foreground=\"#94a3b8\" background=\"#1e293b\" font_weight=\"bold\" font_size=\"8.5pt\"> ○ Ephemeral Memory </span>",
-                    );
-                }
             });
         }
         {
             let gen_vault_switch = gen_vault_switch.clone();
-            let vault_badge = vault_status_badge.clone();
             vault_consent_chk.connect_toggled(move |chk| {
                 let is_act = chk.is_active();
                 if gen_vault_switch.is_active() != is_act {
                     gen_vault_switch.set_active(is_act);
-                }
-                if is_act {
-                    vault_badge.set_markup(
-                        "<span foreground=\"#10b981\" background=\"#064e3b\" font_weight=\"bold\" font_size=\"8.5pt\"> ● Enabled </span>",
-                    );
-                } else {
-                    vault_badge.set_markup(
-                        "<span foreground=\"#94a3b8\" background=\"#1e293b\" font_weight=\"bold\" font_size=\"8.5pt\"> ○ Ephemeral Memory </span>",
-                    );
                 }
             });
         }
@@ -8566,6 +9831,7 @@ Troubleshooting Suggestions:\n\
         let proxy_user_entry_final = proxy_user_entry.clone();
         let gen_auto_switch_final = gen_auto_switch.clone();
         let gen_vault_switch_final = gen_vault_switch.clone();
+        let search_combo_final = search_combo.clone();
 
         dialog.connect_response(move |d, resp| {
             if resp == gtk::ResponseType::Ok {
@@ -8589,6 +9855,11 @@ Troubleshooting Suggestions:\n\
                 model.settings.profile_store.auto_connect = gen_auto_switch_final.is_active();
                 model.settings.vault_file_consent = gen_vault_switch_final.is_active();
 
+                if let Some(sp_id) = search_combo_final.active_id() {
+                    model.settings.search_provider =
+                        crate::state::SearchProvider::from_id_str(&sp_id);
+                }
+
                 if model.settings.vault_file_consent {
                     if let Some(v_path) = crate::state::get_secrets_file_path() {
                         if let Ok(file_vault) = crate::profile::SecretVault::file_backed(v_path) {
@@ -8597,10 +9868,17 @@ Troubleshooting Suggestions:\n\
                     }
                 }
 
-                // Persist all in-memory keys into the secret vault
+                // Persist all non-temporary in-memory keys into the secret vault
                 for (prof_id, key) in pkeys_final.borrow().iter() {
                     if let Some(prof) = model.settings.profile_store.get_profile(prof_id) {
-                        let _ = model.settings.secret_vault.set_key(&prof.key_ref, key);
+                        if prof.name.contains("(TEMP)") {
+                            model
+                                .settings
+                                .secret_vault
+                                .set_ephemeral_key(&prof.key_ref, key);
+                        } else {
+                            let _ = model.settings.secret_vault.set_key(&prof.key_ref, key);
+                        }
                     }
                 }
 
@@ -8812,7 +10090,12 @@ mod tests {
     fn test_normalize_input_url() {
         assert_eq!(normalize_input_url(""), "");
         assert_eq!(normalize_input_url("   "), "");
-        assert_eq!(normalize_input_url("example.com"), "https://example.com");
+        assert_eq!(normalize_input_url("example.com"), "https://example.com/");
+        assert_eq!(normalize_input_url("github.com"), "https://github.com/");
+        assert_eq!(
+            normalize_input_url("github.com/torvalds/linux"),
+            "https://github.com/torvalds/linux"
+        );
         assert_eq!(
             normalize_input_url("http://example.com/page"),
             "http://example.com/page"
@@ -8820,6 +10103,67 @@ mod tests {
         assert_eq!(
             normalize_input_url("https://example.com/page"),
             "https://example.com/page"
+        );
+        assert_eq!(normalize_input_url("localhost"), "http://localhost/");
+        assert_eq!(
+            normalize_input_url("localhost:8080"),
+            "http://localhost:8080/"
+        );
+        assert_eq!(normalize_input_url("127.0.0.1"), "http://127.0.0.1/");
+        assert_eq!(
+            normalize_input_url("127.0.0.1:4040"),
+            "http://127.0.0.1:4040/"
+        );
+        assert_eq!(normalize_input_url("mewser:home"), "mewser:home");
+    }
+
+    #[test]
+    fn test_search_provider_query_classification_and_encoding() {
+        use crate::state::SearchProvider;
+
+        // Query with whitespace
+        assert_eq!(
+            process_address_input("rust programming", SearchProvider::Google),
+            "https://www.google.com/search?q=rust+programming"
+        );
+        assert_eq!(
+            process_address_input("rust programming", SearchProvider::DuckDuckGo),
+            "https://duckduckgo.com/?q=rust+programming"
+        );
+        assert_eq!(
+            process_address_input("rust programming", SearchProvider::Bing),
+            "https://www.bing.com/search?q=rust+programming"
+        );
+
+        // Single word query (no dot, not an IP/localhost)
+        assert_eq!(
+            process_address_input("rust", SearchProvider::Google),
+            "https://www.google.com/search?q=rust"
+        );
+        assert_eq!(
+            process_address_input("antigravity", SearchProvider::DuckDuckGo),
+            "https://duckduckgo.com/?q=antigravity"
+        );
+
+        // Unicode and Persian queries
+        let persian_query = "سلام دنیا";
+        let persian_google = process_address_input(persian_query, SearchProvider::Google);
+        assert!(
+            persian_google.starts_with("https://www.google.com/search?q=%D8%B3%D9%84%D8%A7%D9%85+")
+        );
+        assert_eq!(
+            process_address_input("برنامه نویسی رستم", SearchProvider::DuckDuckGo),
+            "https://duckduckgo.com/?q=%D8%A8%D8%B1%D9%86%D8%A7%D9%85%D9%87+%D9%86%D9%88%DB%8C%D8%B3%DB%8C+%D8%B1%D8%B3%D8%AA%D9%85"
+        );
+
+        // Bare domains must normalize to URL, NOT search query
+        assert_eq!(
+            process_address_input("github.com", SearchProvider::Google),
+            "https://github.com/"
+        );
+        assert_eq!(
+            process_address_input("duckduckgo.com", SearchProvider::DuckDuckGo),
+            "https://duckduckgo.com/"
         );
     }
 
@@ -8914,5 +10258,180 @@ mod tests {
 
         app.check_background_results();
         assert_eq!(app.state, PageState::Idle);
+    }
+
+    #[test]
+    fn test_format_tab_title_fallbacks() {
+        // Explicit title
+        assert_eq!(
+            format_tab_title(Some("GitHub: Let's build from here"), "https://github.com"),
+            "GitHub: Let's build from here"
+        );
+        // Explicit title with padding
+        assert_eq!(
+            format_tab_title(Some("   Rust Programming   "), "https://www.rust-lang.org/"),
+            "Rust Programming"
+        );
+        // "Untitled" ignored, fallback to url
+        assert_eq!(
+            format_tab_title(Some("Untitled"), "https://github.com/rust-lang/rust"),
+            "github.com/rust-lang/rust"
+        );
+        // "about:blank" ignored, fallback to url
+        assert_eq!(
+            format_tab_title(Some("about:blank"), "https://example.com/docs"),
+            "example.com/docs"
+        );
+        // Empty string ignored, fallback to url
+        assert_eq!(
+            format_tab_title(Some("   "), "https://example.com/"),
+            "example.com"
+        );
+        // None with root URL
+        assert_eq!(
+            format_tab_title(None, "https://example.com/"),
+            "example.com"
+        );
+        // None with host and path
+        assert_eq!(
+            format_tab_title(None, "https://github.com/rust-lang/rust"),
+            "github.com/rust-lang/rust"
+        );
+        // None with mewser:home
+        assert_eq!(format_tab_title(None, "mewser:home"), "Mewser Home");
+        // None with about:blank
+        assert_eq!(format_tab_title(None, "about:blank"), "Mewser Home");
+        // None with empty URL
+        assert_eq!(format_tab_title(None, ""), "Mewser Home");
+    }
+
+    #[test]
+    fn test_tab_model_lifecycle_and_synchronization() {
+        let mut model = MewserAppModel::new();
+        // Model starts with 1 tab (mewser:home), active index 0
+        assert_eq!(model.tabs.len(), 1);
+        assert_eq!(model.active_tab_index, 0);
+        {
+            let tab = model.active_tab().expect("initial tab");
+            assert_eq!(tab.id, 1);
+            assert_eq!(tab.url, "mewser:home");
+            assert_eq!(tab.title, "New Tab");
+        }
+
+        // Add second tab
+        let idx1 = model.add_tab("https://example.com".to_string());
+        assert_eq!(idx1, 1);
+        assert_eq!(model.tabs.len(), 2);
+        assert_eq!(model.active_tab_index, 1);
+        {
+            let tab = model.active_tab().expect("second tab");
+            assert_eq!(tab.id, 2);
+            assert_eq!(tab.url, "https://example.com");
+            assert_eq!(tab.title, "https://example.com");
+        }
+
+        // Add third tab
+        let idx2 = model.add_tab("https://github.com".to_string());
+        assert_eq!(idx2, 2);
+        assert_eq!(model.tabs.len(), 3);
+        assert_eq!(model.active_tab_index, 2);
+
+        // Mutate title of active tab
+        if let Some(tab) = model.active_tab_mut() {
+            tab.title = "GitHub".to_string();
+        }
+        assert_eq!(model.active_tab().unwrap().title, "GitHub");
+
+        // Close the active tab (index 2) -> active index becomes 1 (last remaining)
+        assert!(model.close_tab(2));
+        assert_eq!(model.tabs.len(), 2);
+        assert_eq!(model.active_tab_index, 1);
+        assert_eq!(model.active_tab().unwrap().url, "https://example.com");
+
+        // Out-of-bounds close returns false
+        assert!(!model.close_tab(99));
+        assert_eq!(model.tabs.len(), 2);
+
+        // Close tab index 0 -> tab at index 1 shifts to index 0, active index adjusts
+        assert!(model.close_tab(0));
+        assert_eq!(model.tabs.len(), 1);
+        assert_eq!(model.active_tab_index, 0);
+        assert_eq!(model.active_tab().unwrap().url, "https://example.com");
+
+        // Attempting to close the only remaining tab returns false (invariants preserved)
+        assert!(!model.close_tab(0));
+        assert_eq!(model.tabs.len(), 1);
+        assert_eq!(model.active_tab_index, 0);
+    }
+
+    #[test]
+    fn test_move_tab_reordering_preserves_identity_and_active_index() {
+        let mut model = MewserAppModel::new();
+        let id_0 = model.tabs[0].id;
+        model.add_tab("https://example.com".to_string());
+        let id_1 = model.tabs[1].id;
+        model.add_tab("https://rust-lang.org".to_string());
+        let id_2 = model.tabs[2].id;
+
+        assert!(model.move_tab(id_2, 0, Some(0)));
+        assert_eq!(
+            model.tabs.iter().map(|t| t.id).collect::<Vec<_>>(),
+            vec![id_2, id_0, id_1]
+        );
+        assert_eq!(model.active_tab_index, 0);
+        assert!(!model.move_tab(999_999, 0, None));
+    }
+
+    #[test]
+    fn test_image_placeholder_filtering_hides_icons_and_raw_urls() {
+        assert_eq!(
+            format_image_placeholder_line(
+                "https://upload.wikimedia.org/wikipedia/commons/thumb/8/8a/OOjs_UI_icon_edit-ltr-progressive.svg/20px-Blue_pencil.svg.png",
+                Some("Edit this at Wikidata")
+            ),
+            None
+        );
+        assert_eq!(
+            format_image_placeholder_line(
+                "https://upload.wikimedia.org/wikipedia/commons/thumb/c/c3/Flag_of_France.svg/20px-Flag_of_France.svg.png",
+                Some("France")
+            ),
+            None
+        );
+        assert_eq!(
+            format_image_placeholder_line("https://example.com/photo.jpg", None),
+            None
+        );
+        assert_eq!(
+            format_image_placeholder_line("https://example.com/photo.jpg", Some("   ")),
+            None
+        );
+        assert_eq!(
+            format_image_placeholder_line(
+                "https://upload.wikimedia.org/wikipedia/commons/thumb/a/a1/Ipsos_logo.svg/250px-Ipsos_logo.svg.png",
+                Some("Ipsos corporate logo")
+            ),
+            Some("[Image: Ipsos corporate logo]\n\n".to_string())
+        );
+    }
+
+    #[test]
+    fn test_webview_error_html_includes_retry_button_and_escapes_uri() {
+        let (heading, summary) = classify_webview_load_message(
+            "Error resolving “bad.invalid”: Name or service not known",
+        );
+        assert_eq!(heading, "Site Cannot Be Reached");
+        let html = render_webview_error_html(
+            "Navigation Error",
+            heading,
+            summary,
+            Some("Name or service not known"),
+            "https://example.com/?q=a&b=<test>",
+            "#334155",
+            "#f87171",
+        );
+        assert!(html.contains(r#"<a class="retry-btn" href="https://example.com/?q=a&amp;b=&lt;test&gt;">Try Again</a>"#));
+        assert!(!html.contains("<test>"));
+        assert!(html.contains("Site Cannot Be Reached"));
     }
 }

@@ -113,6 +113,7 @@ pub fn compute_file_sha256(path: &Path) -> Result<String, std::io::Error> {
 }
 
 /// Discovers the official MasterDNS client binary across predictable standard locations.
+/// Prioritizes application-bundled runtime, then system package paths, per-user paths, and PATH.
 pub fn locate_masterdns_binary() -> Result<PathBuf, String> {
     // 1. Explicit override via environment variable
     if let Ok(env_path) = std::env::var("MEWSER_MASTERDNS_BIN") {
@@ -125,7 +126,68 @@ pub fn locate_masterdns_binary() -> Result<PathBuf, String> {
 
     let binary_names = [LINUX_AMD64_BINARY_NAME, "mdns", "masterdns"];
 
-    // 2. User local share (~/.local/share/mewser/bin/ or $XDG_DATA_HOME/mewser/bin/)
+    // 2. Application-bundled runtime (relative to current executable)
+    if let Ok(curr_exe) = std::env::current_exe() {
+        if let Some(parent) = curr_exe.parent() {
+            // Portable tarball running in-place: adjacent bin/
+            for name in &binary_names {
+                let adj_bin = parent.join("bin").join(name);
+                if adj_bin.is_file() && validate_masterdns_binary(&adj_bin).is_ok() {
+                    return Ok(adj_bin);
+                }
+            }
+            // Directly adjacent binary
+            for name in &binary_names {
+                let adj = parent.join(name);
+                if adj.is_file() && validate_masterdns_binary(&adj).is_ok() {
+                    return Ok(adj);
+                }
+            }
+            // Standard FHS relative path: /usr/bin/../lib/mewser/bin/<name>
+            if let Some(grandparent) = parent.parent() {
+                for name in &binary_names {
+                    let fhs_lib = grandparent.join("lib/mewser/bin").join(name);
+                    if fhs_lib.is_file() && validate_masterdns_binary(&fhs_lib).is_ok() {
+                        return Ok(fhs_lib);
+                    }
+                    let fhs_share = grandparent.join("share/mewser/bin").join(name);
+                    if fhs_share.is_file() && validate_masterdns_binary(&fhs_share).is_ok() {
+                        return Ok(fhs_share);
+                    }
+                }
+            }
+            // Workspace development tree fallback
+            for ancestor in curr_exe.ancestors().take(5) {
+                for name in &binary_names {
+                    let dev_runtime = ancestor.join("target/masterdns_runtime").join(name);
+                    if dev_runtime.is_file() && validate_masterdns_binary(&dev_runtime).is_ok() {
+                        return Ok(dev_runtime);
+                    }
+                    let pkg_runtime = ancestor.join("packaging/desktop/runtime").join(name);
+                    if pkg_runtime.is_file() && validate_masterdns_binary(&pkg_runtime).is_ok() {
+                        return Ok(pkg_runtime);
+                    }
+                }
+            }
+        }
+    }
+
+    // 3. Standard system installation paths
+    let system_dirs = [
+        Path::new("/usr/lib/mewser/bin"),
+        Path::new("/usr/local/lib/mewser/bin"),
+        Path::new("/opt/mewser/bin"),
+    ];
+    for dir in &system_dirs {
+        for name in &binary_names {
+            let candidate = dir.join(name);
+            if candidate.is_file() && validate_masterdns_binary(&candidate).is_ok() {
+                return Ok(candidate);
+            }
+        }
+    }
+
+    // 4. User local share (~/.local/share/mewser/bin/ or $XDG_DATA_HOME/mewser/bin/)
     let user_bin_dir = if let Ok(data_home) = std::env::var("XDG_DATA_HOME") {
         PathBuf::from(data_home).join("mewser/bin")
     } else if let Ok(home) = std::env::var("HOME") {
@@ -141,23 +203,7 @@ pub fn locate_masterdns_binary() -> Result<PathBuf, String> {
         }
     }
 
-    // 3. Executable adjacent directory or adjacent bin/
-    if let Ok(curr_exe) = std::env::current_exe() {
-        if let Some(parent) = curr_exe.parent() {
-            for name in &binary_names {
-                let adj = parent.join(name);
-                if adj.is_file() && validate_masterdns_binary(&adj).is_ok() {
-                    return Ok(adj);
-                }
-                let adj_bin = parent.join("bin").join(name);
-                if adj_bin.is_file() && validate_masterdns_binary(&adj_bin).is_ok() {
-                    return Ok(adj_bin);
-                }
-            }
-        }
-    }
-
-    // 4. Standard system PATH lookup
+    // 5. Standard system PATH lookup
     // Never execute arbitrary binaries from an untrusted relative or current working directory.
     if let Some(paths) = std::env::var_os("PATH") {
         for dir in std::env::split_paths(&paths) {
@@ -175,8 +221,8 @@ pub fn locate_masterdns_binary() -> Result<PathBuf, String> {
     }
 
     Err(format!(
-        "MasterDNS client executable not found. Looked in standard locations: \
-        ~/.local/share/mewser/bin/, application-adjacent directories, and system PATH. \
+        "MasterDNS client executable not found. Looked in bundled locations (/usr/lib/mewser/bin, application-adjacent directories), \
+        ~/.local/share/mewser/bin/, and system PATH. \
         Please place the official '{LINUX_AMD64_BINARY_NAME}' binary in ~/.local/share/mewser/bin/ (with executable permissions) or set MEWSER_MASTERDNS_BIN."
     ))
 }

@@ -453,6 +453,7 @@ impl ProfileSecretStore for FileSecretStore {
 #[derive(Clone)]
 pub struct SecretVault {
     backend: Arc<Mutex<Box<dyn ProfileSecretStore>>>,
+    ephemeral: Arc<Mutex<HashMap<String, String>>>,
     storage_desc: &'static str,
 }
 
@@ -468,6 +469,7 @@ impl SecretVault {
     pub fn memory() -> Self {
         Self {
             backend: Arc::new(Mutex::new(Box::new(MemorySecretStore::new()))),
+            ephemeral: Arc::new(Mutex::new(HashMap::new())),
             storage_desc: "In-memory ephemeral store",
         }
     }
@@ -476,6 +478,7 @@ impl SecretVault {
         let store = FileSecretStore::open_or_create(path)?;
         Ok(Self {
             backend: Arc::new(Mutex::new(Box::new(store))),
+            ephemeral: Arc::new(Mutex::new(HashMap::new())),
             storage_desc: "Local file vault (0600 user permissions; unencrypted on disk)",
         })
     }
@@ -485,14 +488,30 @@ impl SecretVault {
     }
 
     pub fn get_key(&self, key_ref: &str) -> Result<Option<String>, String> {
+        if let Some(val) = self.ephemeral.lock().unwrap().get(key_ref).cloned() {
+            return Ok(Some(val));
+        }
         self.backend.lock().unwrap().get_key(key_ref)
     }
 
     pub fn set_key(&self, key_ref: &str, key: &str) -> Result<(), String> {
+        self.ephemeral.lock().unwrap().remove(key_ref);
         self.backend.lock().unwrap().set_key(key_ref, key)
     }
 
+    pub fn set_ephemeral_key(&self, key_ref: &str, key: &str) {
+        self.ephemeral
+            .lock()
+            .unwrap()
+            .insert(key_ref.to_string(), key.to_string());
+    }
+
+    pub fn get_ephemeral_key(&self, key_ref: &str) -> Option<String> {
+        self.ephemeral.lock().unwrap().get(key_ref).cloned()
+    }
+
     pub fn delete_key(&self, key_ref: &str) -> Result<(), String> {
+        self.ephemeral.lock().unwrap().remove(key_ref);
         self.backend.lock().unwrap().delete_key(key_ref)
     }
 }

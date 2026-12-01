@@ -31,8 +31,8 @@ From your server terminal, download, verify, inspect, and run the official boots
 
 ```bash
 # 1. Download official bootstrap installer and integrity manifest
-curl -fsSL -O https://github.com/arshiacomplus/Mewser/releases/download/v0.1.1/install-gateway.sh
-curl -fsSL -O https://github.com/arshiacomplus/Mewser/releases/download/v0.1.1/SHA256SUMS
+curl -fsSL -O https://github.com/arshiacomplus/Mewser/releases/download/v0.1.2/install-gateway.sh
+curl -fsSL -O https://github.com/arshiacomplus/Mewser/releases/download/v0.1.2/SHA256SUMS
 
 # Verify SHA-256 checksum of the installer script
 sha256sum --ignore-missing -c SHA256SUMS
