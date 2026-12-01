@@ -1,6 +1,6 @@
 [package]
 name = "mewser-desktop"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2021"
 license = "GPL-3.0-only"
 
@@ -22,3 +22,7 @@ gtk = { version = "0.18", features = ["v3_24"] }
 webkit2gtk = { version = "2.0", features = ["v2_40"] }
 glib = "0.18"
 gdk = "0.18"
+
+[features]
+default = []
+dev-profile = []

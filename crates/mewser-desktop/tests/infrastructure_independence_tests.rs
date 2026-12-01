@@ -156,6 +156,8 @@ fn test_04_preservation_of_existing_user_profiles() {
         tunnel_encryption_method: 2,
         tunnel_resolvers: vec!["8.8.8.8:53".to_string()],
         tunnel_auto_connect: true,
+        search_provider: mewser_desktop::state::SearchProvider::Google,
+        bookmarks: vec![],
     };
 
     let json = serde_json::to_string(&settings).unwrap();
@@ -467,6 +469,8 @@ fn test_12_token_absence_from_serialized_settings() {
         tunnel_encryption_method: settings.tunnel_encryption_method,
         tunnel_resolvers: settings.tunnel_resolvers.clone(),
         tunnel_auto_connect: settings.tunnel_auto_connect,
+        search_provider: mewser_desktop::state::SearchProvider::Google,
+        bookmarks: vec![],
     };
 
     let serialized = serde_json::to_string(&persistent).unwrap();

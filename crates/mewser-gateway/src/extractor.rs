@@ -228,12 +228,29 @@ fn record_image(
     });
 }
 
+const MAX_EXTRACTED_LINKS: usize = 120;
+
+fn is_link_noise(text: &str) -> bool {
+    let t = text.trim();
+    if t.is_empty() || t == "↑" || t == "^" {
+        return true;
+    }
+    if t.starts_with('[') && t.ends_with(']') && t.len() <= 24 {
+        return true;
+    }
+    false
+}
+
 fn extract_links(container: &ElementRef<'_>, base_url: &Url) -> Vec<LinkItem> {
     let a_sel = Selector::parse("a[href]").unwrap();
     let mut links = Vec::new();
-    let mut seen = HashSet::new();
+    let mut seen_urls = HashSet::new();
 
     for el in container.select(&a_sel) {
+        if links.len() >= MAX_EXTRACTED_LINKS {
+            break;
+        }
+
         let href_attr = match el.value().attr("href") {
             Some(h) if !h.trim().is_empty() => h.trim(),
             _ => continue,
@@ -254,12 +271,12 @@ fn extract_links(container: &ElementRef<'_>, base_url: &Url) -> Vec<LinkItem> {
         }
 
         let text = collapse_whitespace(&el.text().collect::<Vec<_>>().join(" "));
-        if text.is_empty() {
+        if is_link_noise(&text) {
             continue;
         }
 
         let href_str = resolved_url.to_string();
-        if seen.insert((text.clone(), href_str.clone())) {
+        if seen_urls.insert(href_str.clone()) {
             links.push(LinkItem {
                 text,
                 href: href_str,

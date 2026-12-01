@@ -10,11 +10,11 @@ It pairs direct web browsing with a resilient, server-assisted text extraction e
 
 | Artifact | Target Platform | Format | Download |
 |---|---|---|---|
-| **Mewser Desktop** | Linux `x86_64` | Debian Package (`.deb`) | [mewser-desktop_0.1.1_amd64.deb](https://github.com/arshiacomplus/Mewser/releases/download/v0.1.1/mewser-desktop_0.1.1_amd64.deb) |
-| **Mewser Desktop** | Linux `x86_64` | Generic Distribution Archive (`.tar.gz`) | [mewser-desktop-0.1.1-linux-x86_64.tar.gz](https://github.com/arshiacomplus/Mewser/releases/download/v0.1.1/mewser-desktop-0.1.1-linux-x86_64.tar.gz) |
-| **Mewser Gateway** | Linux `x86_64` (Server) | Standalone Server Package (`.tar.gz`) | [mewser-gateway-0.1.1-linux-x86_64.tar.gz](https://github.com/arshiacomplus/Mewser/releases/download/v0.1.1/mewser-gateway-0.1.1-linux-x86_64.tar.gz) |
-| **Gateway Bootstrap Installer** | Linux `x86_64` (Server) | Standalone Installer Script (`.sh`) | [install-gateway.sh](https://github.com/arshiacomplus/Mewser/releases/download/v0.1.1/install-gateway.sh) |
-| **Integrity Manifest** | All Artifacts | SHA-256 Checksums | [SHA256SUMS](https://github.com/arshiacomplus/Mewser/releases/download/v0.1.1/SHA256SUMS) |
+| **Mewser Desktop** | Linux `x86_64` | Debian Package (`.deb`) | [mewser-desktop_0.1.2_amd64.deb](https://github.com/arshiacomplus/Mewser/releases/download/v0.1.2/mewser-desktop_0.1.2_amd64.deb) |
+| **Mewser Desktop** | Linux `x86_64` | Generic Distribution Archive (`.tar.gz`) | [mewser-desktop-0.1.2-linux-x86_64.tar.gz](https://github.com/arshiacomplus/Mewser/releases/download/v0.1.2/mewser-desktop-0.1.2-linux-x86_64.tar.gz) |
+| **Mewser Gateway** | Linux `x86_64` (Server) | Standalone Server Package (`.tar.gz`) | [mewser-gateway-0.1.2-linux-x86_64.tar.gz](https://github.com/arshiacomplus/Mewser/releases/download/v0.1.2/mewser-gateway-0.1.2-linux-x86_64.tar.gz) |
+| **Gateway Bootstrap Installer** | Linux `x86_64` (Server) | Standalone Installer Script (`.sh`) | [install-gateway.sh](https://github.com/arshiacomplus/Mewser/releases/download/v0.1.2/install-gateway.sh) |
+| **Integrity Manifest** | All Artifacts | SHA-256 Checksums | [SHA256SUMS](https://github.com/arshiacomplus/Mewser/releases/download/v0.1.2/SHA256SUMS) |
 
 Release tags, changelogs, and release signatures are published on the [GitHub Releases page](https://github.com/arshiacomplus/Mewser/releases).
 
@@ -108,11 +108,11 @@ Download the `.deb` package from the latest release and install it with `apt`:
 
 ```bash
 # Download debian package
-curl -fsSL -O https://github.com/arshiacomplus/Mewser/releases/download/v0.1.1/mewser-desktop_0.1.1_amd64.deb
+curl -fsSL -O https://github.com/arshiacomplus/Mewser/releases/download/v0.1.2/mewser-desktop_0.1.2_amd64.deb
 
 # Install package and dependencies
 sudo apt update
-sudo apt install ./mewser-desktop_0.1.1_amd64.deb
+sudo apt install ./mewser-desktop_0.1.2_amd64.deb
 ```
 
 Launch the browser from your application launcher or by running:
@@ -124,8 +124,8 @@ mewser-desktop
 On other distributions (Arch Linux, Fedora, openSUSE), use the generic archive:
 
 ```bash
-curl -fsSL -O https://github.com/arshiacomplus/Mewser/releases/download/v0.1.1/mewser-desktop-0.1.1-linux-x86_64.tar.gz
-tar -xzf mewser-desktop-0.1.1-linux-x86_64.tar.gz
+curl -fsSL -O https://github.com/arshiacomplus/Mewser/releases/download/v0.1.2/mewser-desktop-0.1.2-linux-x86_64.tar.gz
+tar -xzf mewser-desktop-0.1.2-linux-x86_64.tar.gz
 cd mewser-desktop-linux-x86_64
 
 # System-wide installation (requires sudo):
@@ -147,8 +147,8 @@ Download and inspect the official standalone installation script on your server:
 ```bash
 # 1. Download official bootstrap installer and integrity manifest
 # (Available as a standalone versioned asset starting with v0.1.1)
-curl -fsSL -O https://github.com/arshiacomplus/Mewser/releases/download/v0.1.1/install-gateway.sh
-curl -fsSL -O https://github.com/arshiacomplus/Mewser/releases/download/v0.1.1/SHA256SUMS
+curl -fsSL -O https://github.com/arshiacomplus/Mewser/releases/download/v0.1.2/install-gateway.sh
+curl -fsSL -O https://github.com/arshiacomplus/Mewser/releases/download/v0.1.2/SHA256SUMS
 
 # Verify SHA-256 integrity against the release manifest
 sha256sum --ignore-missing -c SHA256SUMS
@@ -248,8 +248,8 @@ Detailed networking recipes, firewall configuration rules, and manual deployment
 
 | Platform | Component | Status | Notes |
 |---|---|---|---|
-| **Linux (x86_64)** | Mewser Desktop | **Available (v0.1.1)** | GTK 3 + WebKitGTK 4.1 desktop application |
-| **Linux (x86_64)** | Mewser Gateway | **Available (v0.1.1)** | Systemd service daemon with pure Rust TLS |
+| **Linux (x86_64)** | Mewser Desktop | **Available (v0.1.2)** | GTK 3 + WebKitGTK 4.1 desktop application |
+| **Linux (x86_64)** | Mewser Gateway | **Available (v0.1.2)** | Systemd service daemon with pure Rust TLS |
 | **Windows** | Mewser Desktop | Planned / Roadmap | WinUI 3 + WebView2 client frontend |
 | **Android** | Mewser Mobile | Planned / Roadmap | Jetpack Compose client frontend |
 | **Apple (macOS / iOS)** | All Components | Out of Scope | Not supported |

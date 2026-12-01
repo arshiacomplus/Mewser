@@ -251,6 +251,8 @@ fn test_environment_variable_isolation_for_profiles() {
         tunnel_encryption_method: 1,
         tunnel_resolvers: vec!["1.1.1.1:53".into()],
         tunnel_auto_connect: true,
+        search_provider: mewser_desktop::state::SearchProvider::Google,
+        bookmarks: vec![],
     };
     fs::write(
         settings_dir.join("desktop_settings.json"),
@@ -951,4 +953,138 @@ fn test_missing_credential_preflight_rejection() {
     let res_switch = controller.switch_profile(&prof, "");
     assert!(res_switch.is_err());
     assert!(res_switch.unwrap_err().contains("missing or empty"));
+}
+
+#[test]
+fn test_switching_between_preconfigured_profiles_lifecycle() {
+    let _guard = TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+
+    let temp_dir = std::env::temp_dir().join(format!("mewser_switch_test_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&temp_dir);
+    fs::create_dir_all(&temp_dir).unwrap();
+
+    let mock_bin = temp_dir.join("mock_masterdns.py");
+    let script_content = r#"#!/usr/bin/env python3
+import sys, os, time, socket
+
+print("MasterDNS Client starting up", flush=True)
+print("Session Initialized Successfully with session_id 888", flush=True)
+
+port = 0
+for i, arg in enumerate(sys.argv):
+    if arg == "-config" and i + 1 < len(sys.argv):
+        try:
+            with open(sys.argv[i+1], "r") as f:
+                for line in f:
+                    if line.strip().startswith("LISTEN_PORT"):
+                        port = int(line.split("=")[1].strip())
+        except Exception:
+            pass
+
+if port == 0:
+    port = 40556
+
+s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+s.bind(("127.0.0.1", port))
+s.listen(5)
+print(f"SOCKS5 server listening on 127.0.0.1:{port}", flush=True)
+
+while True:
+    try:
+        conn, addr = s.accept()
+        data = conn.recv(16)
+        if data.startswith(b"\x05"):
+            conn.sendall(b"\x05\x00")
+        conn.close()
+    except Exception:
+        break
+"#;
+    fs::write(&mock_bin, script_content).unwrap();
+
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(&mock_bin, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let node1 = MasterDnsProfile::new("Node 1", "node1.vpn", 1, vec!["1.1.1.1:53".into()]);
+    let node2 = MasterDnsProfile::new("Node 2", "node2.vpn", 2, vec!["8.8.8.8:53".into()]);
+    let id1 = node1.id.clone();
+    let id2 = node2.id.clone();
+
+    let mut store = mewser_desktop::profile::ProfileStore::new();
+    store.add_profile(node1.clone());
+    store.add_profile(node2.clone());
+
+    let cfg = MasterDnsConfig {
+        binary_path: Some(mock_bin.clone()),
+        startup_timeout: Duration::from_secs(5),
+        ..Default::default()
+    };
+    let controller = MasterDnsController::new(cfg);
+
+    // 1. Switching while disconnected: changes selected profile only, does not launch runtime
+    assert_eq!(controller.state(), TunnelState::Disconnected);
+    assert_eq!(controller.connected_profile(), None);
+    assert_eq!(store.selected_profile().unwrap().id, id1);
+
+    store
+        .select_profile(&id2)
+        .expect("Select Node 2 while disconnected");
+    assert_eq!(store.selected_profile().unwrap().id, id2);
+    assert_eq!(controller.state(), TunnelState::Disconnected);
+    assert_eq!(controller.connected_profile(), None);
+
+    // Profile data intact in store
+    assert_eq!(store.get_profile(&id1).unwrap().domain, "node1.vpn");
+    assert_eq!(store.get_profile(&id2).unwrap().domain, "node2.vpn");
+
+    // 2. Connect Node 1
+    let conn1 = controller.connect_profile(&node1, "key1_valid");
+    assert!(conn1.is_ok(), "Connect Node 1 failed: {:?}", conn1.err());
+    let ep1 = conn1.unwrap();
+    assert!(controller.state().is_connected());
+    assert_eq!(controller.connected_profile().unwrap().id, id1);
+    assert_eq!(controller.endpoint(), Some(ep1));
+
+    // 3. Switch while connected: switch to Node 2
+    let conn2 = controller.switch_profile(&node2, "key2_valid");
+    assert!(conn2.is_ok(), "Switch to Node 2 failed: {:?}", conn2.err());
+    let ep2 = conn2.unwrap();
+    assert!(controller.state().is_connected());
+    assert_eq!(controller.connected_profile().unwrap().id, id2);
+    assert_eq!(controller.endpoint(), Some(ep2));
+    assert_ne!(controller.connected_profile().unwrap().id, id1);
+
+    // 4. Switch to invalid profile (empty domain): fails closed, leaves app in recoverable state
+    let mut invalid_node =
+        MasterDnsProfile::new("Invalid Node", "   ", 1, vec!["1.1.1.1:53".into()]);
+    invalid_node.domain = "   ".into();
+    let conn_invalid = controller.switch_profile(&invalid_node, "key3");
+    assert!(conn_invalid.is_err());
+    assert!(matches!(controller.state(), TunnelState::Failed(_)));
+    assert_eq!(controller.endpoint(), None);
+    assert_eq!(controller.connected_profile(), None);
+
+    // 5. Recover from failed state: switch back to Node 1
+    let conn_recovered = controller.switch_profile(&node1, "key1_valid");
+    assert!(
+        conn_recovered.is_ok(),
+        "Recovery to Node 1 failed: {:?}",
+        conn_recovered.err()
+    );
+    assert!(controller.state().is_connected());
+    assert_eq!(controller.connected_profile().unwrap().id, id1);
+
+    // 6. Clean disconnect
+    assert!(controller.disconnect().is_ok());
+    assert_eq!(controller.state(), TunnelState::Disconnected);
+    assert_eq!(controller.endpoint(), None);
+    assert_eq!(controller.connected_profile(), None);
+
+    // 7. Verify existing profile data in store remained intact throughout
+    assert_eq!(store.get_profile(&id1).unwrap().domain, "node1.vpn");
+    assert_eq!(store.get_profile(&id1).unwrap().name, "Node 1");
+    assert_eq!(store.get_profile(&id2).unwrap().domain, "node2.vpn");
+    assert_eq!(store.get_profile(&id2).unwrap().name, "Node 2");
+
+    let _ = fs::remove_dir_all(&temp_dir);
 }

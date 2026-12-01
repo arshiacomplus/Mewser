@@ -231,6 +231,8 @@ fn test_non_secret_settings_roundtrip() {
         tunnel_encryption_method: settings.tunnel_encryption_method,
         tunnel_resolvers: settings.tunnel_resolvers.clone(),
         tunnel_auto_connect: settings.tunnel_auto_connect,
+        search_provider: mewser_desktop::state::SearchProvider::Google,
+        bookmarks: vec![],
     };
 
     let json = serde_json::to_string(&persistent).expect("Serialize");
@@ -483,7 +485,7 @@ fn test_home_dashboard_quick_access_targets_and_normalization() {
     }
 
     // Verify search bar input normalization
-    assert_eq!(normalize_input_url("example.com"), "https://example.com");
+    assert_eq!(normalize_input_url("example.com"), "https://example.com/");
     assert_eq!(
         normalize_input_url("rust-lang.org/learn"),
         "https://rust-lang.org/learn"
@@ -1338,6 +1340,8 @@ fn test_gateway_settings_staging_save_and_cancel_isolation() {
         tunnel_encryption_method: saved_settings.tunnel_encryption_method,
         tunnel_resolvers: saved_settings.tunnel_resolvers.clone(),
         tunnel_auto_connect: saved_settings.tunnel_auto_connect,
+        search_provider: mewser_desktop::state::SearchProvider::Google,
+        bookmarks: vec![],
     };
 
     let json = serde_json::to_string(&persisted).expect("Serialize persistent settings");
@@ -1378,6 +1382,8 @@ fn test_gateway_auth_status_derived_from_env_and_isolated() {
         tunnel_encryption_method: state_with_auth.tunnel_encryption_method,
         tunnel_resolvers: state_with_auth.tunnel_resolvers.clone(),
         tunnel_auto_connect: state_with_auth.tunnel_auto_connect,
+        search_provider: mewser_desktop::state::SearchProvider::Google,
+        bookmarks: vec![],
     };
 
     let json = serde_json::to_string(&persisted).expect("Serialize persistent settings");
@@ -1508,6 +1514,8 @@ fn test_general_settings_staging_save_and_cancel_isolation() {
         tunnel_encryption_key: String::new(),
         tunnel_resolvers: vec!["8.8.8.8:53".to_string()],
         tunnel_auto_connect: true,
+        search_provider: mewser_desktop::state::SearchProvider::Google,
+        bookmarks: vec![],
     };
 
     // Staging modifications in dialog form
@@ -1567,6 +1575,8 @@ fn test_general_settings_staging_save_and_cancel_isolation() {
         tunnel_encryption_method: committed_settings.tunnel_encryption_method,
         tunnel_resolvers: committed_settings.tunnel_resolvers.clone(),
         tunnel_auto_connect: committed_settings.tunnel_auto_connect,
+        search_provider: mewser_desktop::state::SearchProvider::Google,
+        bookmarks: vec![],
     };
 
     let serialized = serde_json::to_string(&persisted).expect("Serialize persistent settings");
@@ -1612,6 +1622,8 @@ fn test_general_settings_credential_isolation() {
         tunnel_encryption_method: 1,
         tunnel_resolvers: Vec::new(),
         tunnel_auto_connect: true,
+        search_provider: mewser_desktop::state::SearchProvider::Google,
+        bookmarks: vec![],
     };
 
     let json = serde_json::to_string(&persisted).expect("Serialize persistent settings");
@@ -1824,4 +1836,279 @@ fn test_masterdns_config_probe_target_conditioned_on_transport() {
     settings.transport = DesktopTransport::FixedTcp;
     let cfg_fixed = settings.build_masterdns_config();
     assert_eq!(cfg_fixed.probe_target, None);
+}
+
+#[test]
+fn test_search_provider_settings_persistence_and_isolation() {
+    use mewser_desktop::state::SearchProvider;
+
+    let temp_dir = std::env::temp_dir().join(format!("mewser_search_test_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&temp_dir);
+    std::fs::create_dir_all(&temp_dir).unwrap();
+    std::env::set_var("XDG_CONFIG_HOME", &temp_dir);
+
+    // 1. Default settings state has SearchProvider::Google
+    let mut settings = SettingsState::default();
+    assert_eq!(settings.search_provider, SearchProvider::Google);
+
+    // Save profile and gateway data
+    let p1 = mewser_desktop::profile::MasterDnsProfile::new(
+        "Node 1",
+        "node1.vpn",
+        1,
+        vec!["1.1.1.1:53".into()],
+    );
+    let id1 = p1.id.clone();
+    settings.profile_store.add_profile(p1);
+    settings.profile_store.select_profile(&id1).unwrap();
+    settings.gateway_addr_str = "203.0.113.50:4040".to_string();
+    settings.gateway_token = "secret_gateway_token_xyz".to_string();
+
+    // 2. Switch search provider to DuckDuckGo
+    settings.search_provider = SearchProvider::DuckDuckGo;
+    assert!(settings.save_persistent().is_ok());
+
+    // 3. Reload settings from disk and verify persistence and credential isolation
+    let reloaded = SettingsState::load_or_default();
+    assert_eq!(reloaded.search_provider, SearchProvider::DuckDuckGo);
+    assert_eq!(reloaded.gateway_addr_str, "203.0.113.50:4040");
+    assert_eq!(reloaded.profile_store.selected_profile().unwrap().id, id1);
+    assert_eq!(
+        reloaded.profile_store.selected_profile().unwrap().domain,
+        "node1.vpn"
+    );
+
+    // 4. Switch search provider to Bing
+    let mut settings_bing = reloaded;
+    settings_bing.search_provider = SearchProvider::Bing;
+    assert!(settings_bing.save_persistent().is_ok());
+
+    let reloaded_bing = SettingsState::load_or_default();
+    assert_eq!(reloaded_bing.search_provider, SearchProvider::Bing);
+    // Profile and Gateway settings remain strictly unmodified
+    assert_eq!(reloaded_bing.gateway_addr_str, "203.0.113.50:4040");
+    assert_eq!(
+        reloaded_bing.profile_store.selected_profile().unwrap().id,
+        id1
+    );
+
+    std::env::remove_var("XDG_CONFIG_HOME");
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}
+
+#[test]
+fn test_standard_web_address_processing_and_search_routing() {
+    use mewser_desktop::app::process_address_input;
+    use mewser_desktop::state::SearchProvider;
+
+    // Standard bare domain normalization
+    assert_eq!(
+        process_address_input("github.com", SearchProvider::Google),
+        "https://github.com/"
+    );
+    assert_eq!(
+        process_address_input("github.com/rust-lang/rust", SearchProvider::Google),
+        "https://github.com/rust-lang/rust"
+    );
+    assert_eq!(
+        process_address_input("subdomain.example.com", SearchProvider::DuckDuckGo),
+        "https://subdomain.example.com/"
+    );
+
+    // Explicit HTTP and HTTPS URLs preserved as-is
+    assert_eq!(
+        process_address_input("http://github.com", SearchProvider::Google),
+        "http://github.com"
+    );
+    assert_eq!(
+        process_address_input("https://github.com/torvalds", SearchProvider::Bing),
+        "https://github.com/torvalds"
+    );
+    assert_eq!(
+        process_address_input("https://crates.io/search?q=tokio", SearchProvider::Google),
+        "https://crates.io/search?q=tokio"
+    );
+
+    // Ordinary queries mapped to selected provider
+    assert_eq!(
+        process_address_input("rust async await", SearchProvider::Google),
+        "https://www.google.com/search?q=rust+async+await"
+    );
+    assert_eq!(
+        process_address_input("rust async await", SearchProvider::DuckDuckGo),
+        "https://duckduckgo.com/?q=rust+async+await"
+    );
+    assert_eq!(
+        process_address_input("rust async await", SearchProvider::Bing),
+        "https://www.bing.com/search?q=rust+async+await"
+    );
+
+    // Unicode and Persian queries properly URL-encoded
+    let persian = process_address_input("آموزش وب", SearchProvider::Google);
+    assert!(persian.starts_with("https://www.google.com/search?q=%D8%A2%D9%85%D9%88%D8%B2%D8%B4+"));
+
+    // Standard web does NOT require Gateway profile or MasterDNS
+    let default_settings = SettingsState::default();
+    assert_eq!(default_settings.active_mode, BrowsingMode::StandardWeb);
+    // Profile domain is empty in default profile
+    assert_eq!(
+        default_settings
+            .profile_store
+            .selected_profile()
+            .unwrap()
+            .domain,
+        ""
+    );
+}
+
+#[test]
+fn test_browser_tab_management_and_isolation() {
+    use mewser_desktop::app::MewserAppModel;
+    use mewser_desktop::profile::MasterDnsProfile;
+
+    let mut app_model = MewserAppModel::new();
+
+    // Verify initial profile state
+    let test_prof = MasterDnsProfile::new(
+        "Test Node",
+        "tunnel.example.com",
+        1,
+        vec!["1.1.1.1:53".to_string()],
+    );
+    let prof_id = test_prof.id.clone();
+    app_model.settings.profile_store.add_profile(test_prof);
+    assert!(app_model
+        .settings
+        .profile_store
+        .select_profile(&prof_id)
+        .is_ok());
+
+    let initial_selected_id = app_model
+        .settings
+        .profile_store
+        .selected_profile()
+        .map(|p| p.id.clone());
+    assert_eq!(initial_selected_id.as_deref(), Some(prof_id.as_str()));
+
+    // Browser tab additions and transitions
+    let tab1_idx = app_model.add_tab("https://github.com".to_string());
+    assert_eq!(tab1_idx, 1);
+    assert_eq!(app_model.tabs.len(), 2);
+    assert_eq!(app_model.active_tab_index, 1);
+
+    let tab2_idx = app_model.add_tab("https://docs.rs".to_string());
+    assert_eq!(tab2_idx, 2);
+    assert_eq!(app_model.tabs.len(), 3);
+    assert_eq!(app_model.active_tab_index, 2);
+
+    // Switching active tab index
+    app_model.active_tab_index = 1;
+    assert_eq!(
+        app_model.active_tab().map(|t| t.url.as_str()),
+        Some("https://github.com")
+    );
+
+    // Closing a tab
+    assert!(app_model.close_tab(2));
+    assert_eq!(app_model.tabs.len(), 2);
+    assert_eq!(app_model.active_tab_index, 1);
+
+    // CRITICAL: Tab lifecycle must NEVER mutate Gateway profiles, credentials, or MasterDNS
+    let current_selected_id = app_model
+        .settings
+        .profile_store
+        .selected_profile()
+        .map(|p| p.id.clone());
+    assert_eq!(current_selected_id.as_deref(), Some(prof_id.as_str()));
+
+    let prof = app_model
+        .settings
+        .profile_store
+        .selected_profile()
+        .expect("profile intact");
+    assert_eq!(prof.domain, "tunnel.example.com");
+    assert_eq!(prof.id, prof_id);
+}
+
+#[test]
+fn test_gtk_tab_notebook_lifecycle() {
+    if gtk::init().is_err() {
+        eprintln!("GTK display not available, skipping UI callback test");
+        return;
+    }
+
+    use gtk::prelude::*;
+
+    let notebook = gtk::Notebook::new();
+    notebook.set_scrollable(true);
+
+    // Tab 1 creation
+    let page1 = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    let tab_header1 = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+    tab_header1.style_context().add_class("tab-header-box");
+
+    let icon_lbl1 = gtk::Label::new(Some("⚡"));
+    icon_lbl1.style_context().add_class("tab-mode-icon");
+    let title_lbl1 = gtk::Label::new(Some("Mewser Home"));
+    title_lbl1.style_context().add_class("tab-title-lbl");
+    let close_btn1 = gtk::Button::with_label("✕");
+    close_btn1.style_context().add_class("tab-close-btn");
+
+    tab_header1.pack_start(&icon_lbl1, false, false, 0);
+    tab_header1.pack_start(&title_lbl1, true, true, 0);
+    tab_header1.pack_start(&close_btn1, false, false, 0);
+
+    // CRITICAL: Ensure tab_header.show_all() renders child widgets visible!
+    tab_header1.show_all();
+
+    assert!(
+        icon_lbl1.is_visible(),
+        "Icon label must be visible after show_all"
+    );
+    assert!(
+        title_lbl1.is_visible(),
+        "Title label must be visible after show_all"
+    );
+    assert!(
+        close_btn1.is_visible(),
+        "Close button must be visible after show_all"
+    );
+
+    notebook.append_page(&page1, Some(&tab_header1));
+    page1.show();
+    assert_eq!(notebook.n_pages(), 1);
+
+    // Tab 2 creation
+    let page2 = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    let tab_header2 = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+    tab_header2.style_context().add_class("tab-header-box");
+
+    let icon_lbl2 = gtk::Label::new(Some("🌐"));
+    icon_lbl2.style_context().add_class("tab-mode-icon");
+    let title_lbl2 = gtk::Label::new(Some("GitHub"));
+    title_lbl2.style_context().add_class("tab-title-lbl");
+    let close_btn2 = gtk::Button::with_label("✕");
+    close_btn2.style_context().add_class("tab-close-btn");
+
+    tab_header2.pack_start(&icon_lbl2, false, false, 0);
+    tab_header2.pack_start(&title_lbl2, true, true, 0);
+    tab_header2.pack_start(&close_btn2, false, false, 0);
+    tab_header2.show_all();
+
+    notebook.append_page(&page2, Some(&tab_header2));
+    page2.show();
+    assert_eq!(notebook.n_pages(), 2);
+
+    // Tab switching
+    notebook.set_current_page(Some(1));
+    assert_eq!(notebook.current_page(), Some(1));
+
+    // Dynamic title updating
+    title_lbl2.set_text("GitHub: Let's build from here");
+    assert_eq!(title_lbl2.text().as_str(), "GitHub: Let's build from here");
+
+    // Tab removal
+    notebook.remove_page(Some(1));
+    assert_eq!(notebook.n_pages(), 1);
+    assert_eq!(notebook.current_page(), Some(0));
 }

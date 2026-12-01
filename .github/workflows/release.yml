@@ -106,7 +106,7 @@ jobs:
             dpkg-dev
 
       - name: Build Desktop Binary
-        run: cargo build --release --target x86_64-unknown-linux-gnu -p mewser-desktop
+        run: cargo build --release --target x86_64-unknown-linux-gnu -p mewser-desktop --no-default-features
 
       - name: Package Desktop Distribution (.deb and .tar.gz)
         run: ./scripts/package-desktop.sh "${{ needs.validate-tag.outputs.version }}"
