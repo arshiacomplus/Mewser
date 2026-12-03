@@ -2292,11 +2292,11 @@ pub mod ui {
 
                 // Load initial URL
                 let normalized = normalize_input_url(initial_url);
-                if normalized.is_empty() || normalized == "mewser:home" {
-                    stack.set_visible_child_name("home");
+                let target_stack_child = if normalized.is_empty() || normalized == "mewser:home" {
                     tab_title_label.set_text("Mewser Home");
                     tab_title_label.set_tooltip_text(Some("Mewser Home"));
                     mode_icon_lbl.set_text("⚡");
+                    "home"
                 } else {
                     let title_suggestion = format_tab_title(None, &normalized);
                     tab_title_label.set_text(&title_suggestion);
@@ -2305,11 +2305,10 @@ pub mod ui {
                     let mode = app_model_clone.lock().unwrap().settings.active_mode;
                     if mode == BrowsingMode::StandardWeb {
                         mode_icon_lbl.set_text("🌐");
-                        stack.set_visible_child_name("standard_web");
                         webview.load_uri(&normalized);
+                        "standard_web"
                     } else {
                         mode_icon_lbl.set_text("📄");
-                        stack.set_visible_child_name("resilient_text");
                         load_resilient_text(
                             &reader_title,
                             &reader_meta,
@@ -2320,16 +2319,15 @@ pub mod ui {
                             Some(tab_title_label.clone()),
                             Some(progress_bar_clone.clone()),
                         );
+                        "resilient_text"
                     }
-                }
+                };
 
-                // Make all tab header items visible and activate this tab
+                // Make all tab header items and stack children visible, then select target view
                 tab_header.show_all();
                 notebook_clone.set_current_page(Some(page_idx));
                 notebook_clone.show_all();
-                if normalized.is_empty() || normalized == "mewser:home" {
-                    stack.set_visible_child_name("home");
-                }
+                stack.set_visible_child_name(target_stack_child);
 
                 page_idx
             }
