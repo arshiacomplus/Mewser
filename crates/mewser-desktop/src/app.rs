@@ -113,11 +113,7 @@ fn is_likely_domain_or_ip(s: &str) -> bool {
     }
 
     let tld = labels.last().unwrap();
-    if tld.len() >= 2 && (tld.chars().all(|c| c.is_ascii_alphabetic()) || tld.starts_with("xn--")) {
-        return true;
-    }
-
-    false
+    tld.len() >= 2 && (tld.chars().all(|c| c.is_ascii_alphabetic()) || tld.starts_with("xn--"))
 }
 
 pub fn normalize_input_url(input: &str) -> String {
@@ -221,7 +217,6 @@ pub fn validate_direct_domain(raw: &str, existing: &[String]) -> Result<String, 
         return Err("Domain cannot contain consecutive dots.".to_string());
     }
 
-    // Check if it's a valid IP address
     if let Ok(ip) = lower.parse::<std::net::IpAddr>() {
         let ip_str = ip.to_string();
         if existing.iter().any(|d| d.eq_ignore_ascii_case(&ip_str)) {
