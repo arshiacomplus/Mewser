@@ -6,6 +6,19 @@ It pairs direct web browsing with a resilient, server-assisted text extraction e
 
 ---
 
+## Screenshots
+
+- **Home Dashboard** — Quick-access tiles, tunnel status card, and direct or resilient navigation bar.
+  ![Home Dashboard](docs/screenshots/home.png)
+- **Standard Web Mode** — Multi-tab WebKitGTK browsing with the `Web | Text` mode switcher in the toolbar.
+  ![Standard Web Mode](docs/screenshots/standard-web.png)
+- **Resilient Text Reader** — Server-extracted article typography with `Text Only` indicator and collapsible `Contents` outline sidebar.
+  ![Resilient Text Reader](docs/screenshots/resilient-reader.png)
+- **Settings & MasterDNS Profiles** — Profile manager for configuring tunnel domains, encryption methods, resolvers, and vault-stored keys.
+  ![Settings and MasterDNS Profiles](docs/screenshots/settings.png)
+
+---
+
 ## Current Release
 
 | Artifact | Target Platform | Format | Download |
@@ -62,35 +75,6 @@ When you request a page in Resilient Text mode:
 
 ### Self-Hosted Infrastructure Model
 Mewser is fully self-hosted. There is no shared, centralized, or developer-operated Gateway backend. Every operator deploys their own Gateway daemon on an independent VPS or server instance alongside MasterDNS. This design prevents traffic correlation, eliminates shared infrastructure chokepoints, and gives users complete control over their credentials.
-
----
-
-## User Interface
-
-### Home Dashboard
-The initial dashboard provides an integrated address bar, quick-access controls, and a persistent mode toggle badge (`[Standard]` / `[Resilient]`):
-
-![Home Dashboard](docs/ui-reference/01_home_dashboard.png)
-
-### Resilient Text Reader
-Optimized readability layout for extracted articles with link navigation, reading controls, and offline document caching:
-
-![Resilient Text Reader](docs/ui-reference/03_resilient_text_reader.png)
-
-### MasterDNS Profile Manager
-Configures, imports, and validates MasterDNS tunnel runtime profiles and resolver endpoints:
-
-![MasterDNS Profile Manager](docs/ui-reference/04_masterdns_profile_manager.png)
-
-### Routing Policy Settings
-Configures domain routing lists, explicit proxy routes, and fail-closed security rules:
-
-![Routing Policy Settings](docs/ui-reference/07_routing_policy_settings.png)
-
-### General Settings
-Manages application timeouts, default browser modes, local cache limits, and theme appearance:
-
-![General Settings](docs/ui-reference/08_general_settings.png)
 
 ---
 
