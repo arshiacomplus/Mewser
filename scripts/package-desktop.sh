@@ -103,6 +103,7 @@ mkdir -p "${STAGING_DEB}/usr/bin"
 mkdir -p "${STAGING_DEB}/usr/lib/mewser/bin"
 mkdir -p "${STAGING_DEB}/usr/share/applications"
 mkdir -p "${STAGING_DEB}/usr/share/icons/hicolor/256x256/apps"
+mkdir -p "${STAGING_DEB}/usr/share/pixmaps"
 mkdir -p "${STAGING_DEB}/usr/share/doc/mewser-desktop"
 
 cat > "${STAGING_DEB}/DEBIAN/control" <<EOF
@@ -127,11 +128,14 @@ cp -f "${MASTERDNS_CANDIDATE}" "${STAGING_DEB}/usr/lib/mewser/bin/${MASTERDNS_BI
 chmod 0755 "${STAGING_DEB}/usr/lib/mewser/bin/${MASTERDNS_BIN_NAME}"
 ln -sf "${MASTERDNS_BIN_NAME}" "${STAGING_DEB}/usr/lib/mewser/bin/mdns"
 
-cp -f "${PACKAGING_SRC}/mewser-desktop.desktop" "${STAGING_DEB}/usr/share/applications/mewser-desktop.desktop"
+sed -E 's|^Exec=.*|Exec=/usr/bin/mewser-desktop %u|' "${PACKAGING_SRC}/mewser-desktop.desktop" > "${STAGING_DEB}/usr/share/applications/mewser-desktop.desktop"
 chmod 0644 "${STAGING_DEB}/usr/share/applications/mewser-desktop.desktop"
 
 cp -f "${PACKAGING_SRC}/mewser-desktop.png" "${STAGING_DEB}/usr/share/icons/hicolor/256x256/apps/mewser-desktop.png"
 chmod 0644 "${STAGING_DEB}/usr/share/icons/hicolor/256x256/apps/mewser-desktop.png"
+
+cp -f "${PACKAGING_SRC}/mewser-desktop.png" "${STAGING_DEB}/usr/share/pixmaps/mewser-desktop.png"
+chmod 0644 "${STAGING_DEB}/usr/share/pixmaps/mewser-desktop.png"
 
 cp -f "${PACKAGING_SRC}/README.md" "${STAGING_DEB}/usr/share/doc/mewser-desktop/README.md"
 chmod 0644 "${STAGING_DEB}/usr/share/doc/mewser-desktop/README.md"
@@ -147,6 +151,31 @@ if [[ -f "${PACKAGING_SRC}/LICENSE-MasterDNS" ]]; then
     cp -f "${PACKAGING_SRC}/LICENSE-MasterDNS" "${STAGING_DEB}/usr/share/doc/mewser-desktop/LICENSE-MasterDNS"
     chmod 0644 "${STAGING_DEB}/usr/share/doc/mewser-desktop/LICENSE-MasterDNS"
 fi
+
+# Maintainer scripts to refresh desktop launcher and icon caches on install/remove
+cat > "${STAGING_DEB}/DEBIAN/postinst" << 'DEB_POSTINST_EOF'
+#!/usr/bin/env bash
+set -e
+if command -v update-desktop-database >/dev/null 2>&1; then
+    update-desktop-database /usr/share/applications >/dev/null 2>&1 || true
+fi
+if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+    gtk-update-icon-cache -f -t /usr/share/icons/hicolor >/dev/null 2>&1 || true
+fi
+DEB_POSTINST_EOF
+chmod 0755 "${STAGING_DEB}/DEBIAN/postinst"
+
+cat > "${STAGING_DEB}/DEBIAN/postrm" << 'DEB_POSTRM_EOF'
+#!/usr/bin/env bash
+set -e
+if command -v update-desktop-database >/dev/null 2>&1; then
+    update-desktop-database /usr/share/applications >/dev/null 2>&1 || true
+fi
+if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+    gtk-update-icon-cache -f -t /usr/share/icons/hicolor >/dev/null 2>&1 || true
+fi
+DEB_POSTRM_EOF
+chmod 0755 "${STAGING_DEB}/DEBIAN/postrm"
 
 # Generate Debian md5sums package manifest
 (
@@ -219,11 +248,14 @@ cp -f "${SCRIPT_DIR}/bin/${MASTERDNS_BIN_NAME}" "${PREFIX}/lib/mewser/bin/${MAST
 chmod 0755 "${PREFIX}/lib/mewser/bin/${MASTERDNS_BIN_NAME}"
 ln -sf "${MASTERDNS_BIN_NAME}" "${PREFIX}/lib/mewser/bin/mdns"
 
-cp -f "${SCRIPT_DIR}/mewser-desktop.desktop" "${PREFIX}/share/applications/mewser-desktop.desktop"
+sed -E "s|^Exec=.*|Exec=${PREFIX}/bin/mewser-desktop %u|" "${SCRIPT_DIR}/mewser-desktop.desktop" > "${PREFIX}/share/applications/mewser-desktop.desktop"
 chmod 0644 "${PREFIX}/share/applications/mewser-desktop.desktop"
 
 cp -f "${SCRIPT_DIR}/mewser-desktop.png" "${PREFIX}/share/icons/hicolor/256x256/apps/mewser-desktop.png"
 chmod 0644 "${PREFIX}/share/icons/hicolor/256x256/apps/mewser-desktop.png"
+
+cp -f "${SCRIPT_DIR}/mewser-desktop.png" "${PREFIX}/share/icons/mewser-desktop.png"
+chmod 0644 "${PREFIX}/share/icons/mewser-desktop.png"
 
 cp -f "${SCRIPT_DIR}/LICENSE" "${PREFIX}/share/doc/mewser-desktop/LICENSE"
 chmod 0644 "${PREFIX}/share/doc/mewser-desktop/LICENSE"
@@ -241,6 +273,7 @@ rm -rf "${PREFIX}/lib/mewser"
 rm -rf "${PREFIX}/share/doc/mewser-desktop"
 rm -f "${PREFIX}/share/applications/mewser-desktop.desktop"
 rm -f "${PREFIX}/share/icons/hicolor/256x256/apps/mewser-desktop.png"
+rm -f "${PREFIX}/share/icons/mewser-desktop.png"
 rm -f "${PREFIX}/share/icons/hicolor/scalable/apps/mewser-desktop.svg"
 command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "${PREFIX}/share/applications" 2>/dev/null || true
 command -v gtk-update-icon-cache >/dev/null 2>&1 && gtk-update-icon-cache -f -t "${PREFIX}/share/icons/hicolor" 2>/dev/null || true
@@ -275,6 +308,7 @@ else
     rm -rf "${PREFIX}/share/doc/mewser-desktop"
     rm -f "${PREFIX}/share/applications/mewser-desktop.desktop"
     rm -f "${PREFIX}/share/icons/hicolor/256x256/apps/mewser-desktop.png"
+    rm -f "${PREFIX}/share/icons/mewser-desktop.png"
     rm -f "${PREFIX}/share/icons/hicolor/scalable/apps/mewser-desktop.svg"
     echo "Removed Mewser Desktop files from ${PREFIX}."
 fi

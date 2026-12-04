@@ -933,8 +933,15 @@ pub mod ui {
         // 3. Create Main Window
         let window = gtk::Window::new(gtk::WindowType::Toplevel);
         window.set_title("Mewser Web Browser");
-        if let Some(icon_pixbuf) = create_pixbuf_from_bytes("png", APP_ICON_PNG, 64, 64) {
-            window.set_icon(Some(&icon_pixbuf));
+        let icon_pixbufs: Vec<gtk::gdk_pixbuf::Pixbuf> = [256, 128, 64, 48, 32, 24, 16]
+            .into_iter()
+            .filter_map(|sz| create_pixbuf_from_bytes("png", APP_ICON_PNG, sz, sz))
+            .collect();
+        if !icon_pixbufs.is_empty() {
+            window.set_icon_list(&icon_pixbufs);
+            if let Some(default_icon) = icon_pixbufs.get(2).or_else(|| icon_pixbufs.first()) {
+                window.set_icon(Some(default_icon));
+            }
         }
         if let Ok(ref s) = std::env::var("MEWSER_CAPTURE_SCREENSHOT") {
             if s == "09_compact_window"
