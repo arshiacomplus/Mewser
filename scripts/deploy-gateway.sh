@@ -18,7 +18,7 @@ set -euo pipefail
 set +x
 
 SCRIPT_NAME="deploy-gateway.sh"
-VERSION="0.1.2"
+VERSION="0.1.3"
 
 TEST_ROOT_DIR="${MEWSER_TEST_ROOT_DIR:-}"
 

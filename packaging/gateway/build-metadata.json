@@ -1,6 +1,6 @@
 {
   "name": "mewser-gateway",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "target": "x86_64-unknown-linux-gnu",
   "format": "ELF 64-bit LSB pie executable",
   "linkage": "dynamic",
