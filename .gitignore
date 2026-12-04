@@ -75,3 +75,4 @@ id_ed25519*
 *.log
 .DS_Store
 Thumbs.db
+.agents/

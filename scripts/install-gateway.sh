@@ -15,8 +15,8 @@ set -euo pipefail
 # Invariant: Never allow execution tracing to leak credentials
 set +x
 
-INSTALLER_VERSION="0.1.2"
-DEFAULT_RELEASE_TAG="v0.1.2"
+INSTALLER_VERSION="0.1.3"
+DEFAULT_RELEASE_TAG="v0.1.3"
 DEFAULT_GITHUB_REPO="arshiacomplus/Mewser"
 DEFAULT_PORT=4040
 
