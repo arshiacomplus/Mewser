@@ -1,0 +1,13 @@
+[package]
+name = "mewser-runner"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "mewser"
+path = "src/main.rs"
+
+[dependencies]
+mewser-daemon.workspace = true
+mewser-core.workspace = true

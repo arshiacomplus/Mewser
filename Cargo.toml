@@ -1,8 +1,20 @@
 [workspace]
-members = [
-    "crates/mewser-core",
-    "crates/mewser-gateway",
-    "crates/mewser-cli",
-    "crates/mewser-desktop",
-]
 resolver = "2"
+members = [
+    "crates/mewser-proto",
+    "crates/mewser-core",
+    "crates/mewser-daemon",
+    "crates/mewser-gateway",
+    "crates/mewser-runner",
+    "crates/mewser-android-ffi",
+]
+
+[workspace.package]
+version = "0.2.0-alpha.1"
+edition = "2021"
+license = "GPL-3.0-only"
+
+[workspace.dependencies]
+mewser-proto = { path = "crates/mewser-proto" }
+mewser-core = { path = "crates/mewser-core" }
+mewser-daemon = { path = "crates/mewser-daemon" }
