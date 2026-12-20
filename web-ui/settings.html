@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Settings - Mewser</title>
+  <link rel="stylesheet" href="/assets/style.css">
+  <script defer src="/assets/app.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="/">Mewser</a>
+    <div class="topbar-actions">
+      <span class="status-pill" data-tunnel-status data-state="disconnected">Disconnected</span>
+      <button type="button" class="icon-btn" data-theme-toggle>Theme</button>
+      <a class="btn" href="/">Home</a>
+    </div>
+  </header>
+  <main class="container">
+    <section class="panel">
+      <h2>Tunnel Control</h2>
+      <div class="topbar-actions">
+        <button type="button" id="btn-connect" class="btn btn-primary">Connect</button>
+        <button type="button" id="btn-disconnect" class="btn btn-danger">Disconnect</button>
+        <span class="status-pill" data-tunnel-status data-state="disconnected">Disconnected</span>
+      </div>
+    </section>
+
+    <section class="panel">
+      <h2>Profile &amp; Gateway</h2>
+      <form id="settings-form">
+        <div class="field-grid">
+          <div class="field">
+            <label for="profile-id">Profile ID</label>
+            <input id="profile-id" type="text" placeholder="default">
+          </div>
+          <div class="field">
+            <label for="profile-name">Name</label>
+            <input id="profile-name" type="text" placeholder="Default">
+          </div>
+          <div class="field">
+            <label for="profile-domain">Tunnel Domain</label>
+            <input id="profile-domain" type="text" placeholder="t.example.org">
+          </div>
+          <div class="field">
+            <label for="timeout-secs">Timeout (seconds)</label>
+            <input id="timeout-secs" type="number" min="1" max="300" value="30">
+          </div>
+        </div>
+        <div class="field">
+          <label for="profile-resolvers">Resolvers (comma-separated)</label>
+          <input id="profile-resolvers" type="text" placeholder="1.1.1.1:53, 8.8.8.8:53">
+        </div>
+        <div class="field-grid">
+          <div class="field">
+            <label for="profile-key">Encryption Key</label>
+            <input id="profile-key" type="password" autocomplete="off" placeholder="Leave masked to keep existing">
+          </div>
+          <div class="field">
+            <label for="gateway-token">Gateway Auth Token</label>
+            <input id="gateway-token" type="password" autocomplete="off" placeholder="Leave masked to keep existing">
+          </div>
+        </div>
+        <div class="field">
+          <label for="transport-type">Transport</label>
+          <select id="transport-type">
+            <option value="fixed_tcp">Fixed TCP</option>
+            <option value="socks5">SOCKS5</option>
+          </select>
+        </div>
+        <div id="fixed-fields" class="field">
+          <label for="fixed-endpoint">Gateway Endpoint</label>
+          <input id="fixed-endpoint" type="text" placeholder="127.0.0.1:4040">
+        </div>
+        <div id="socks-fields" hidden>
+          <div class="field-grid">
+            <div class="field">
+              <label for="socks-proxy-addr">SOCKS5 Proxy Addr</label>
+              <input id="socks-proxy-addr" type="text" placeholder="127.0.0.1:1080">
+            </div>
+            <div class="field">
+              <label for="socks-gateway-endpoint">Gateway Endpoint (via SOCKS5)</label>
+              <input id="socks-gateway-endpoint" type="text" placeholder="127.0.0.1:4040">
+            </div>
+            <div class="field">
+              <label for="socks-user">SOCKS5 Username (optional)</label>
+              <input id="socks-user" type="text" autocomplete="off">
+            </div>
+            <div class="field">
+              <label for="socks-pass">SOCKS5 Password (optional)</label>
+              <input id="socks-pass" type="password" autocomplete="off">
+            </div>
+          </div>
+        </div>
+        <div class="field">
+          <label for="profile-args">Extra MasterDNS Args (space-separated)</label>
+          <input id="profile-args" type="text">
+        </div>
+        <button type="submit" class="btn btn-primary">Save Settings</button>
+        <div id="settings-notice" class="notice" aria-live="polite"></div>
+      </form>
+    </section>
+
+    <section class="panel">
+      <h2>Live Tunnel Logs (Redacted)</h2>
+      <pre id="log-output" class="log-box"></pre>
+    </section>
+  </main>
+</body>
+</html>

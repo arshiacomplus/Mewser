@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Mewser</title>
+  <link rel="stylesheet" href="/assets/style.css">
+  <script defer src="/assets/app.js"></script>
+</head>
+<body class="home-body">
+  <header class="topbar topbar-home">
+    <div class="topbar-actions">
+      <span class="status-pill" data-tunnel-status data-state="disconnected">Disconnected</span>
+      <button type="button" class="icon-btn" data-theme-toggle>Theme</button>
+      <a class="btn" href="/settings">Settings</a>
+    </div>
+  </header>
+  <main class="home-main">
+    <h1 class="home-logo">Mewser</h1>
+    <form class="omnibox" action="/go" method="get" role="search">
+      <input
+        type="search"
+        name="q"
+        placeholder="Search the web or enter a URL..."
+        autocomplete="off"
+        autofocus
+        required
+      >
+      <button type="submit" class="btn btn-primary">Go</button>
+    </form>
+    <p class="home-hint">Text-first offline reader over MasterDNS tunnel.</p>
+  </main>
+</body>
+</html>

@@ -1,1 +1,12 @@
-//! Localhost daemon serving the embedded web UI and API for Mewser v2.
+//! Localhost daemon serving the embedded offline web UI and API for Mewser v2.
+
+pub mod auth;
+pub mod error;
+pub mod renderer;
+pub mod routes_api;
+pub mod routes_pages;
+pub mod server;
+pub mod state;
+
+pub use error::DaemonError;
+pub use server::{start_daemon, DaemonConfig, DaemonHandle, DEFAULT_DAEMON_BIND};

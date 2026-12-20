@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{TITLE}} - Mewser Reader</title>
+  <link rel="stylesheet" href="/assets/style.css">
+  <script defer src="/assets/app.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-actions">
+      <a class="btn" href="/">Back</a>
+      <a class="brand" href="/">Mewser</a>
+    </div>
+    <div class="topbar-actions">
+      <button type="button" class="icon-btn" data-font-delta="-1" aria-label="Decrease font size">A-</button>
+      <button type="button" class="icon-btn" data-font-delta="1" aria-label="Increase font size">A+</button>
+      <button type="button" class="icon-btn" data-theme-toggle>Theme</button>
+      <a class="btn" href="/settings">Settings</a>
+    </div>
+  </header>
+  <article class="reader-article">
+    <h1 class="reader-title">{{TITLE}}</h1>
+    <div class="reader-meta">{{DOMAIN}} &middot; {{SOURCE_URL}}</div>
+    {{DESCRIPTION_HTML}}
+    {{TOC_HTML}}
+    <section class="reader-body">
+      {{CONTENT_HTML}}
+    </section>
+    {{LINKS_HTML}}
+  </article>
+</body>
+</html>
