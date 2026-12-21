@@ -1,312 +1,85 @@
-# Mewser
+# Mewser v2
 
-Mewser is a dual-mode web browser engineered for censored, throttled, and bandwidth-constrained network environments.
+Mewser v2 is a text-first resilient browsing daemon and offline web UI designed to work over MasterDNS tunnels. On Android, it runs as a Foreground Service with Chrome Custom Tabs and does **not** occupy the OS VPN slot.
 
-It pairs direct web browsing with a resilient, server-assisted text extraction engine that routes page requests over encrypted DNS tunnels (via MasterDNS) to a user-operated, self-hosted Gateway.
+> **Legacy v0.1.3 GTK Desktop Browser:** Archived on branch `legacy/v0.1-gtk` and tag `v0.1.3-legacy-gtk`.
 
----
+## Architecture
 
-## Screenshots
-
-- **Home Dashboard** — Quick-access tiles, tunnel status card, and direct or resilient navigation bar.
-  ![Home Dashboard](docs/screenshots/home.png)
-- **Standard Web Mode** — Multi-tab WebKitGTK browsing with the `Web | Text` mode switcher in the toolbar.
-  ![Standard Web Mode](docs/screenshots/standard-web.png)
-- **Resilient Text Reader** — Server-extracted article typography with `Text Only` indicator and collapsible `Contents` outline sidebar.
-  ![Resilient Text Reader](docs/screenshots/resilient-reader.png)
-- **Settings & MasterDNS Profiles** — Profile manager for configuring tunnel domains, encryption methods, resolvers, and vault-stored keys.
-  ![Settings and MasterDNS Profiles](docs/screenshots/settings.png)
-
----
-
-## Current Release
-
-| Artifact | Target Platform | Format | Download |
-|---|---|---|---|
-| **Mewser Desktop** | Linux `x86_64` | Debian Package (`.deb`) | [mewser-desktop_0.1.3_amd64.deb](https://github.com/arshiacomplus/Mewser/releases/download/v0.1.3/mewser-desktop_0.1.3_amd64.deb) |
-| **Mewser Desktop** | Linux `x86_64` | Generic Distribution Archive (`.tar.gz`) | [mewser-desktop-0.1.3-linux-x86_64.tar.gz](https://github.com/arshiacomplus/Mewser/releases/download/v0.1.3/mewser-desktop-0.1.3-linux-x86_64.tar.gz) |
-| **Mewser Gateway** | Linux `x86_64` (Server) | Standalone Server Package (`.tar.gz`) | [mewser-gateway-0.1.3-linux-x86_64.tar.gz](https://github.com/arshiacomplus/Mewser/releases/download/v0.1.3/mewser-gateway-0.1.3-linux-x86_64.tar.gz) |
-| **Gateway Bootstrap Installer** | Linux `x86_64` (Server) | Standalone Installer Script (`.sh`) | [install-gateway.sh](https://github.com/arshiacomplus/Mewser/releases/download/v0.1.3/install-gateway.sh) |
-| **Integrity Manifest** | All Artifacts | SHA-256 Checksums | [SHA256SUMS](https://github.com/arshiacomplus/Mewser/releases/download/v0.1.3/SHA256SUMS) |
-
-Release tags, changelogs, and release signatures are published on the [GitHub Releases page](https://github.com/arshiacomplus/Mewser/releases).
-
----
-
-## How Mewser Works
-
-Mewser provides two distinct browsing modes selectable directly from the navigation bar:
-
-### 1. Standard Web Mode
-Full web engine powered by GTK 3 and WebKitGTK 4.1. Standard Web mode renders modern web pages, CSS, client-side JavaScript, and media directly through your local network interface or through an optional local proxy.
-
-### 2. Resilient Text Mode
-A text-first browsing pipeline designed for severe network throttling, protocol-level censorship, and intermittent connectivity.
-
-When you request a page in Resilient Text mode:
-1. The desktop client sends an extraction request over your encrypted DNS tunnel (via MasterDNS) to your self-hosted Mewser Gateway.
-2. The Gateway fetches the remote website, enforces strict server-side request forgery (SSRF) defenses, strips JavaScript, advertisements, tracking beacons, and inline styles, and extracts structured article text and hyperlinks.
-3. The extracted document is compressed and returned through the DNS tunnel.
-4. Mewser Desktop renders clean, readable typography with full hyperlink navigation. Media assets are never auto-fetched, reducing payload sizes by up to 95%.
-
-```
-┌────────────────────────────────────────────────────────────────────────┐
-│ STANDARD WEB MODE                                                      │
-│ [Mewser Desktop] ── Direct HTTPS ──► [Target Web Server]               │
-└────────────────────────────────────────────────────────────────────────┘
-
-┌────────────────────────────────────────────────────────────────────────┐
-│ RESILIENT TEXT MODE                                                    │
-│ [Mewser Desktop]                                                       │
-│   │                                                                    │
-│   ▼ (Local Loopback)                                                   │
-│ [Local MasterDNS Client] (127.0.0.1:1080)                              │
-│   │                                                                    │
-│   ▼ (Encrypted DNS Tunnel over UDP Port 53)                            │
-│ [Remote MasterDNS Server]                                              │
-│   │                                                                    │
-│   ▼ (Local Loopback Forwarding)                                        │
-│ [Mewser Gateway Daemon] (127.0.0.1:4040)                               │
-│   │                                                                    │
-│   ▼ (Outbound HTTPS Article Extraction)                                │
-│ [Target Web Server]                                                    │
-└────────────────────────────────────────────────────────────────────────┘
+```text
+User Browser / Android Custom Tab
+  -> 127.0.0.1 Local Daemon (mewser-daemon + embedded offline web-ui/)
+  -> MasterDNS Tunnel (SOCKS5 / Fixed-TCP)
+  -> mewser-gateway (VPS: /extract, /search with zstd compression)
+  -> Internet
 ```
 
-### Self-Hosted Infrastructure Model
-Mewser is fully self-hosted. There is no shared, centralized, or developer-operated Gateway backend. Every operator deploys their own Gateway daemon on an independent VPS or server instance alongside MasterDNS. This design prevents traffic correlation, eliminates shared infrastructure chokepoints, and gives users complete control over their credentials.
+See [ARCHITECTURE.md](ARCHITECTURE.md) for details and [AGENTS.md](AGENTS.md) for repository guardrails.
 
----
+### Workspace Crates
 
-## Desktop Installation (Linux x86_64)
-
-### System Requirements
-- **Architecture**: Linux `x86_64`
-- **Toolkit**: GTK 3 (`libgtk-3-0` >= 3.24.0 or `libgtk-3-0t64` >= 3.24.0)
-- **Web Engine**: WebKitGTK 4.1 (`libwebkit2gtk-4.1-0` >= 2.40.0)
-- **HTTP Engine**: libsoup 3 (`libsoup-3.0-0` >= 3.0.0)
-- **C Library**: `glibc >= 2.34`
-
-### Option 1: Debian / Ubuntu Package (`.deb`)
-Download the `.deb` package from the latest release and install it with `apt`:
-
-```bash
-# Download debian package
-curl -fsSL -O https://github.com/arshiacomplus/Mewser/releases/download/v0.1.3/mewser-desktop_0.1.3_amd64.deb
-
-# Install package and dependencies
-sudo apt update
-sudo apt install ./mewser-desktop_0.1.3_amd64.deb
-```
-
-Launch the browser from your application launcher or by running:
-```bash
-mewser-desktop
-```
-
-### Option 2: Generic Linux Archive (`.tar.gz`)
-On other distributions (Arch Linux, Fedora, openSUSE), use the generic archive:
-
-```bash
-curl -fsSL -O https://github.com/arshiacomplus/Mewser/releases/download/v0.1.3/mewser-desktop-0.1.3-linux-x86_64.tar.gz
-tar -xzf mewser-desktop-0.1.3-linux-x86_64.tar.gz
-cd mewser-desktop-linux-x86_64
-
-# System-wide installation (requires sudo):
-sudo ./install.sh
-
-# Or user-local installation (no root required):
-./install.sh --user
-```
-
----
-
-## Self-Hosted Gateway Installation (Linux Server)
-
-The Gateway daemon runs alongside your MasterDNS server on an unprivileged systemd service.
-
-### Quick Guided Installation (Recommended)
-Download and inspect the official standalone installation script on your server:
-
-```bash
-# 1. Download official bootstrap installer and integrity manifest
-# (Available as a standalone versioned asset starting with v0.1.1)
-curl -fsSL -O https://github.com/arshiacomplus/Mewser/releases/download/v0.1.3/install-gateway.sh
-curl -fsSL -O https://github.com/arshiacomplus/Mewser/releases/download/v0.1.3/SHA256SUMS
-
-# Verify SHA-256 integrity against the release manifest
-sha256sum --ignore-missing -c SHA256SUMS
-
-# Alternatively, obtain the installer directly from the repository main branch:
-# curl -fsSL -O https://raw.githubusercontent.com/arshiacomplus/Mewser/main/scripts/install-gateway.sh
-
-# 2. Inspect the script content before execution (security best practice; never pipe curl to bash)
-less install-gateway.sh
-
-# 3. Make executable and run with root privileges
-chmod +x install-gateway.sh
-sudo ./install-gateway.sh
-```
-
-The installer verifies archive checksums, detects local interface IP assignments, guides you through topology selection, installs systemd service units, and generates a secure 64-character Bearer token (stored safely in `/etc/mewser-gateway/gateway.env` mode 0600).
-
-> [!IMPORTANT]
-> **Token Secrecy**: The generated Bearer token is never printed in routine installation summaries or `deploy-gateway.sh status` logs. Retrieve it securely using `sudo deploy-gateway.sh show-token`.
-
-### Non-Interactive Installation
-For automated server provisioning, specify your topology directly:
-
-```bash
-# Topology A: Fixed TCP + Loopback (Recommended for all cloud providers, including 1:1 NAT):
-sudo ./install-gateway.sh -t fixed-tcp -y
-
-# Topology B: SOCKS5 with Firewall Isolation (Supported ONLY when public IPv4 is directly on local interface):
-sudo ./install-gateway.sh -t socks5 -i <SERVER_PUBLIC_IP> --confirm-firewall -y
-```
-
-### Gateway Service Management
-After installation, manage the service using the installed control helper:
-
-```bash
-# Check service status, bind address, and local health (reports token configuration, not secret value)
-sudo deploy-gateway.sh status
-
-# Securely display the active 64-character Bearer authentication token
-sudo deploy-gateway.sh show-token
-
-# Update the Gateway binary while preserving credentials and configuration
-sudo deploy-gateway.sh update
-
-# Safely uninstall service and binaries
-sudo deploy-gateway.sh uninstall
-```
-
----
-
-## Connecting Desktop to Your Gateway
-
-1. On your VPS, securely retrieve your Gateway Bearer authentication token:
-   ```bash
-   sudo deploy-gateway.sh show-token
-   ```
-2. Launch **Mewser Desktop** and navigate to **Settings -> Resilient Gateway**.
-3. Configure your deployment parameters:
-   - **Fixed TCP (Recommended)**:
-     - Set **Transport Protocol** to `Fixed TCP`.
-     - Set **Fixed TCP Listener** to `127.0.0.1:1080` (your local MasterDNS client listener).
-     - Ensure your server MasterDNS configuration (`server_config.toml`) contains:
-       ```toml
-       PROTOCOL_TYPE = "TCP"
-       FORWARD_IP = "127.0.0.1"
-       FORWARD_PORT = 4040
-       ```
-   - **SOCKS5**:
-     - Set **Transport Protocol** to `SOCKS5`.
-     - Set **SOCKS5 Proxy** to `127.0.0.1:1080`.
-     - Set **Remote Gateway** to `<SERVER_PUBLIC_IP>:4040`.
-     - Ensure your server MasterDNS configuration (`server_config.toml`) contains:
-       ```toml
-       PROTOCOL_TYPE = "SOCKS5"
-       ```
-4. Paste the 64-character token into the **Gateway Authentication Token** field.
-5. In the browser address bar, switch the mode badge from `[Standard]` to `[Resilient]` to browse through your tunnel.
-
----
-
-## Deployment Topologies
-
-| Feature | Topology A (Fixed TCP) | Topology B (SOCKS5) |
+| Crate | Type | Role |
 |---|---|---|
-| **Recommended For** | **All environments** (AWS, GCP, Azure, Hetzner, Bare-Metal) | Hosts with public IP directly assigned to `eth0` |
-| **1:1 NAT Cloud Compatibility** | **Fully supported** (Loopback-only communication) | **Unsupported** (Private IP interfaces fail validation) |
-| **Gateway Socket Bind** | `127.0.0.1:4040` (Strictly loopback) | `<SERVER_PUBLIC_IP>:4040` |
-| **External Internet Port Exposure** | Zero (Port 4040 is not reachable from WAN) | Isolated via `iptables ! -i lo -j REJECT` rule |
-| **MasterDNS Server Mode** | `PROTOCOL_TYPE = "TCP"` | `PROTOCOL_TYPE = "SOCKS5"` |
-| **MasterDNS Forwarding** | `127.0.0.1:4040` | Kernel loopback routing via public IP |
+| `mewser-proto` | lib | Shared wire types and streaming `zstd` JSON codec |
+| `mewser-core` | lib | `reqwest` (`rustls-tls` + `socks`) gateway client, SSRF/redaction helpers, atomic config, `MasterDnsController` |
+| `mewser-daemon` | lib | Loopback-only `axum` daemon, embedded `web-ui/`, one-time auth bootstrap, SSE events |
+| `mewser-gateway` | bin (`mewser-gateway`) | VPS `/health`, `/extract` (`scraper`), and `/search` (SearXNG / DuckDuckGo HTML) service |
+| `mewser-runner` | bin (`mewser`) | Thin cross-platform CLI runner starting `mewser-daemon` and opening the default browser |
+| `mewser-android-ffi` | `rlib` + `cdylib` (`libmewser_android.so`) | JNI bridge hosted by the minimal Kotlin Foreground Service wrapper in `android/` |
 
-Detailed networking recipes, firewall configuration rules, and manual deployment instructions are available in [docs/deployment/self-hosted-gateway.md](docs/deployment/self-hosted-gateway.md).
+### Localhost Security Model
 
----
+- The daemon refuses to bind non-loopback addresses.
+- Startup prints a one-time `/auth?t=<token>` URL exchanged for an `HttpOnly; SameSite=Strict` session cookie (`mewser_session`).
+- All routes validate the `Host` header (`127.0.0.1:<port>` or `localhost:<port>`); `POST /api/*` routes also enforce `Origin` / `Sec-Fetch-Site` checks.
+- Untrusted HTML/search content is escaped before rendering, and secrets are masked in `Debug` output, logs, and `GET /api/config`.
 
-## Platform Support Matrix
+## Quickstart
 
-| Platform | Component | Status | Notes |
-|---|---|---|---|
-| **Linux (x86_64)** | Mewser Desktop | **Available (v0.1.3)** | GTK 3 + WebKitGTK 4.1 desktop application |
-| **Linux (x86_64)** | Mewser Gateway | **Available (v0.1.3)** | Systemd service daemon with pure Rust TLS |
-| **Windows** | Mewser Desktop | Planned / Roadmap | WinUI 3 + WebView2 client frontend |
-| **Android** | Mewser Mobile | Planned / Roadmap | Jetpack Compose client frontend |
-| **Apple (macOS / iOS)** | All Components | Out of Scope | Not supported |
-
----
-
-## Security Model & Invariants
-
-1. **Explicit Routing & Fail-Closed Transport**:
-   If a destination is routed through the tunnel in Resilient Text mode, tunnel failures never silently fall back to direct connections. Failing closed prevents traffic and DNS leaks under active network surveillance.
-2. **Server-Side SSRF Defenses**:
-   Mewser Gateway inspects all target URLs and DNS resolutions before making outbound HTTP connections. Requests targeting local loopback (`127.0.0.0/8`), private subnets (RFC 1918 `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`), Carrier-Grade NAT (RFC 6598 `100.64.0.0/10`), link-local (`169.254.0.0/16`), and cloud metadata endpoints (`169.254.169.254`, `metadata.google.internal`) are strictly rejected.
-3. **Mandatory Token Authentication**:
-   Gateway extraction endpoints require constant-time Bearer token verification. Token generation uses a 32-byte cryptographically secure pseudorandom number generator (CSPRNG).
-4. **Sandboxed Service Privileges**:
-   Mewser Gateway runs under a dedicated unprivileged user (`mewser-gateway`) with `CapabilityBoundingSet=` (zero capabilities), `ProtectSystem=strict`, and `PrivateTmp=true`. Configuration files are restricted to mode `0600` root:root.
-5. **No Outbound Media Telemetry**:
-   Resilient Text mode strips tracking scripts, web beacons, and embedded third-party trackers during extraction.
-
----
-
-## Known Limitations
-
-- **Client-Side JavaScript**: Resilient Text mode extracts readable static HTML. Single-page applications (SPAs) that require heavy client-side JavaScript execution to render content may not display properly in Resilient mode. Use Standard Web mode for interactive web applications.
-- **Audio & Video Streaming**: Streaming media playback is not supported over DNS tunnel extraction.
-- **Form Submissions & Authenticated Sessions**: Resilient Text mode is designed for read-only document browsing. Web logins, session cookies, and interactive form submissions should be conducted in Standard Web mode.
-
----
-
-## Building from Source
-
-To compile Mewser locally, install the stable Rust toolchain (1.80+):
+### 1. Desktop Runner
 
 ```bash
-# Check code formatting
-cargo fmt -- --check
+cargo run --release -p mewser-runner -- --masterdns-bin /path/to/masterdns
+```
 
-# Run Clippy lints
+Options (also configurable via environment variables):
+
+- `--bind <addr>` (`MEWSER_BIND`, default `127.0.0.1:4041`)
+- `--config <path>` (`MEWSER_CONFIG`, defaults to OS config dir, e.g. `~/.config/mewser/config.json`)
+- `--masterdns-bin <path>` (`MEWSER_MASTERDNS_BIN`)
+- `--no-browser` (skip launching the default browser)
+
+### 2. Deploy `mewser-gateway` on a VPS (Docker Compose)
+
+```bash
+cd deploy/gateway
+cp .env.example .env
+# Generate a strong token and set MEWSER_GATEWAY_AUTH_TOKEN in .env:
+#   openssl rand -hex 32
+# Also replace server.secret_key in searxng/settings.yml before deploying.
+docker compose up -d --build
+```
+
+`mewser-gateway` binds to `127.0.0.1:4040` on the VPS host (intended to sit behind your MasterDNS server). SearXNG runs on the internal Docker network with no public port exposed.
+
+### 3. Build Android JNI & APK
+
+Requires `cargo-ndk`, the Android NDK, and `arm64-v8a` Rust target (`rustup target add aarch64-linux-android`):
+
+```bash
+./scripts/build-android-jni.sh
+```
+
+Optionally place your `arm64-v8a` MasterDNS client binary at `android/app/src/main/jniLibs/arm64-v8a/libmasterdns.so` — `MewserService` detects it automatically. Then open `android/` in Android Studio or build with Gradle.
+
+## Verification
+
+```bash
+cargo fmt --check
 cargo clippy --workspace --all-targets -- -D warnings
-
-# Execute test suite (180 tests)
 cargo test --workspace
-
-# Run Gateway installer verification tests
-./tests/installer_verification_tests.sh
-./tests/bootstrap_installer_tests.sh
-
-# Build release binaries
-cargo build --release -p mewser-desktop
-cargo build --release -p mewser-gateway
 ```
 
-Packaging distribution packages:
-```bash
-# Build Gateway distribution (.tar.gz)
-./scripts/package-gateway.sh
+## License
 
-# Build Desktop distribution (.deb and .tar.gz)
-./scripts/package-desktop.sh
-```
-
----
-
-## Documentation Index
-
-- [System Architecture](docs/architecture.md)
-- [Self-Hosted Gateway Deployment Guide](docs/deployment/self-hosted-gateway.md)
-- [Legacy VPS Migration Guide](docs/deployment/legacy-vps-migration.md)
-- [Implementation Roadmap](docs/roadmap.md)
-- [ADR 0001: Locked MVP Scope](docs/decisions/0001-mvp-scope.md)
-
----
-
-## Contributing & License
-
-Mewser is open-source software licensed under the **GNU General Public License v3.0** (GPL-3.0). See [LICENSE](LICENSE) for details.
+Licensed under `GPL-3.0-only`. See [LICENSE](LICENSE).

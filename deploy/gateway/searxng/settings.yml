@@ -1,0 +1,11 @@
+use_default_settings: true
+
+server:
+  # Replace with a random value (e.g. `openssl rand -hex 32`) before deploying.
+  secret_key: "replace-with-strong-random-searxng-secret"
+  limiter: false
+
+search:
+  formats:
+    - html
+    - json

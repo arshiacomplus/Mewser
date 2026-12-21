@@ -1,0 +1,28 @@
+services:
+  mewser-gateway:
+    build:
+      context: ../..
+      dockerfile: deploy/gateway/Dockerfile
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:4040:4040"
+    environment:
+      MEWSER_GATEWAY_BIND: "0.0.0.0:4040"
+      MEWSER_GATEWAY_AUTH_TOKEN: "${MEWSER_GATEWAY_AUTH_TOKEN:?Set MEWSER_GATEWAY_AUTH_TOKEN in .env}"
+      MEWSER_SEARXNG_URL: "http://searxng:8080"
+    depends_on:
+      - searxng
+    networks:
+      - gateway_net
+
+  searxng:
+    image: searxng/searxng:latest
+    restart: unless-stopped
+    volumes:
+      - ./searxng/settings.yml:/etc/searxng/settings.yml:ro
+    networks:
+      - gateway_net
+
+networks:
+  gateway_net:
+    driver: bridge
