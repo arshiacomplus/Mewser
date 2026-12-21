@@ -1,183 +1,114 @@
-use std::net::{SocketAddr, ToSocketAddrs};
-use url::Url;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 
-use crate::error::GatewayError;
+use mewser_proto::{ApiError, ErrorCode};
+use url::{Host, Url};
 
-pub fn validate_destination_url(raw_url: &str, allow_loopback: bool) -> Result<Url, GatewayError> {
-    let url = Url::parse(raw_url).map_err(|e| GatewayError::InvalidUrl(e.to_string()))?;
+pub async fn validate_url_and_resolve(
+    raw_url: &str,
+    allow_loopback: bool,
+) -> Result<(Url, Vec<SocketAddr>), ApiError> {
+    let trimmed = raw_url.trim();
+    if trimmed.is_empty() {
+        return Err(invalid_url("URL is empty"));
+    }
 
-    let scheme = url.scheme();
-    if scheme != "http" && scheme != "https" {
-        return Err(GatewayError::UnsupportedScheme(scheme.to_string()));
+    let url = Url::parse(trimmed).map_err(|_| invalid_url("malformed URL"))?;
+    match url.scheme() {
+        "http" | "https" => {}
+        scheme => return Err(invalid_url(&format!("unsupported scheme '{scheme}'"))),
     }
 
     if !url.username().is_empty() || url.password().is_some() {
-        return Err(GatewayError::CredentialsNotAllowed);
+        return Err(invalid_url("embedded credentials are not allowed"));
     }
 
-    let host = url
-        .host_str()
-        .ok_or_else(|| GatewayError::InvalidUrl("Missing host in destination URL".to_string()))?;
+    let port = url
+        .port_or_known_default()
+        .ok_or_else(|| invalid_url("missing port"))?;
 
-    validate_host_string(host, allow_loopback)?;
-
-    Ok(url)
-}
-
-pub fn validate_host_string(host: &str, allow_loopback: bool) -> Result<(), GatewayError> {
-    let lower = host.to_ascii_lowercase();
-    if lower == "metadata.google.internal" || lower == "instance-data" {
-        return Err(GatewayError::SsrfBlocked {
-            target: host.to_string(),
-            reason: "Target hostname is reserved cloud metadata".to_string(),
-        });
-    }
-
-    if lower == "localhost" || lower.ends_with(".localhost") {
-        if allow_loopback {
-            return Ok(());
+    let addrs = match url.host() {
+        Some(Host::Domain(domain)) => {
+            let normalized = domain.trim_end_matches('.').to_ascii_lowercase();
+            if normalized.is_empty() {
+                return Err(invalid_url("missing host"));
+            }
+            if normalized == "metadata.google.internal" {
+                return Err(ssrf_blocked(&format!("blocked host '{normalized}'")));
+            }
+            if !allow_loopback && (normalized == "localhost" || normalized.ends_with(".localhost"))
+            {
+                return Err(ssrf_blocked(&format!("blocked host '{normalized}'")));
+            }
+            let resolved: Vec<SocketAddr> = tokio::net::lookup_host((normalized.as_str(), port))
+                .await
+                .map_err(|e| ApiError {
+                    code: ErrorCode::UpstreamFailed,
+                    message: format!("DNS lookup failed: {e}"),
+                })?
+                .collect();
+            if resolved.is_empty() {
+                return Err(ApiError {
+                    code: ErrorCode::UpstreamFailed,
+                    message: "DNS lookup returned no addresses".into(),
+                });
+            }
+            resolved
         }
-        return Err(GatewayError::SsrfBlocked {
-            target: host.to_string(),
-            reason: "Target hostname is reserved or internal".to_string(),
-        });
-    }
-
-    if let Ok(ip) = host.parse::<std::net::IpAddr>() {
-        if allow_loopback && ip.is_loopback() {
-            return Ok(());
-        }
-        if mewser_core::policy::is_restricted_ip(ip) {
-            return Err(GatewayError::SsrfBlocked {
-                target: host.to_string(),
-                reason: format!("Host IP {ip} is in a restricted range"),
-            });
-        }
-    }
-
-    Ok(())
-}
-
-pub fn resolve_and_validate(
-    host: &str,
-    port: u16,
-    allow_loopback: bool,
-) -> Result<Vec<SocketAddr>, GatewayError> {
-    let addrs: Vec<SocketAddr> = (host, port)
-        .to_socket_addrs()
-        .map_err(|e| {
-            GatewayError::Network(format!("DNS resolution failed for {host}:{port}: {e}"))
-        })?
-        .collect();
-
-    if addrs.is_empty() {
-        return Err(GatewayError::Network(format!(
-            "No IP addresses resolved for {host}"
-        )));
-    }
+        Some(Host::Ipv4(ip)) => vec![SocketAddr::new(IpAddr::V4(ip), port)],
+        Some(Host::Ipv6(ip)) => vec![SocketAddr::new(IpAddr::V6(ip), port)],
+        None => return Err(invalid_url("missing host")),
+    };
 
     for addr in &addrs {
-        let ip = addr.ip();
-        if allow_loopback && ip.is_loopback() {
-            continue;
-        }
-
-        if mewser_core::policy::is_restricted_ip(ip) {
-            return Err(GatewayError::SsrfBlocked {
-                target: host.to_string(),
-                reason: format!("Resolved address {ip} is restricted"),
-            });
+        if is_restricted_ip(addr.ip(), allow_loopback) {
+            return Err(ssrf_blocked(&format!("blocked IP '{}'", addr.ip())));
         }
     }
 
-    Ok(addrs)
+    Ok((url, addrs))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn reject_invalid_schemes_and_credentials() {
-        assert!(matches!(
-            validate_destination_url("file:///etc/shadow", false),
-            Err(GatewayError::UnsupportedScheme(_))
-        ));
-        assert!(matches!(
-            validate_destination_url("gopher://example.com/1", false),
-            Err(GatewayError::UnsupportedScheme(_))
-        ));
-        assert!(matches!(
-            validate_destination_url("http://admin:secret@example.com/", false),
-            Err(GatewayError::CredentialsNotAllowed)
-        ));
+pub fn is_restricted_ip(ip: IpAddr, allow_loopback: bool) -> bool {
+    if allow_loopback && ip.is_loopback() {
+        return false;
     }
-
-    #[test]
-    fn reject_literal_ssrf_hostnames() {
-        assert!(matches!(
-            validate_destination_url("http://127.0.0.1:8080/", false),
-            Err(GatewayError::SsrfBlocked { .. })
-        ));
-        assert!(matches!(
-            validate_destination_url("https://169.254.169.254/latest/meta-data", false),
-            Err(GatewayError::SsrfBlocked { .. })
-        ));
-        assert!(matches!(
-            validate_destination_url("http://localhost:3000/", false),
-            Err(GatewayError::SsrfBlocked { .. })
-        ));
-        assert!(matches!(
-            validate_destination_url("http://sub.localhost/", false),
-            Err(GatewayError::SsrfBlocked { .. })
-        ));
+    match ip {
+        IpAddr::V4(v4) => is_restricted_v4(v4),
+        IpAddr::V6(v6) => {
+            v6.is_loopback()
+                || v6.is_unspecified()
+                || v6.is_multicast()
+                || v6.is_unique_local()
+                || v6.is_unicast_link_local()
+                || v6.to_ipv4_mapped().is_some()
+        }
     }
+}
 
-    #[test]
-    fn accept_valid_destination_urls() {
-        let url =
-            validate_destination_url("https://example.com/articles/1?ref=home", false).unwrap();
-        assert_eq!(url.scheme(), "https");
-        assert_eq!(url.host_str(), Some("example.com"));
-        assert_eq!(url.path(), "/articles/1");
+fn is_restricted_v4(ip: Ipv4Addr) -> bool {
+    let octets = ip.octets();
+    let is_this_network = octets[0] == 0;
+    let is_cgnat = octets[0] == 100 && (octets[1] & 0b1100_0000) == 64;
+    ip.is_loopback()
+        || ip.is_unspecified()
+        || is_this_network
+        || ip.is_broadcast()
+        || ip.is_private()
+        || is_cgnat
+        || ip.is_link_local()
+        || ip.is_multicast()
+}
+
+fn invalid_url(message: &str) -> ApiError {
+    ApiError {
+        code: ErrorCode::InvalidUrl,
+        message: message.to_string(),
     }
+}
 
-    #[test]
-    fn reject_restricted_dns_resolution() {
-        let res = resolve_and_validate("localhost", 80, false);
-        assert!(matches!(res, Err(GatewayError::SsrfBlocked { .. })));
-    }
-
-    #[test]
-    fn allow_loopback_when_test_flag_enabled() {
-        let res = resolve_and_validate("127.0.0.1", 8080, true);
-        assert!(res.is_ok());
-    }
-
-    #[test]
-    fn reject_cgnat_shared_address_space_boundaries() {
-        // Below boundary: allowed
-        assert!(validate_destination_url("http://100.63.255.255/", false).is_ok());
-
-        // Exact CGNAT range boundaries (100.64.0.0/10): rejected
-        assert!(matches!(
-            validate_destination_url("http://100.64.0.0/", false),
-            Err(GatewayError::SsrfBlocked { .. })
-        ));
-        assert!(matches!(
-            validate_destination_url("http://100.64.0.1/", false),
-            Err(GatewayError::SsrfBlocked { .. })
-        ));
-        assert!(matches!(
-            validate_destination_url("http://100.100.0.1/", false),
-            Err(GatewayError::SsrfBlocked { .. })
-        ));
-        assert!(matches!(
-            validate_destination_url("http://100.127.255.255/", false),
-            Err(GatewayError::SsrfBlocked { .. })
-        ));
-
-        // Above boundary: allowed
-        assert!(validate_destination_url("http://100.128.0.0/", false).is_ok());
+fn ssrf_blocked(message: &str) -> ApiError {
+    ApiError {
+        code: ErrorCode::SsrfBlocked,
+        message: message.to_string(),
     }
 }

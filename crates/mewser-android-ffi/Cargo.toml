@@ -1,0 +1,18 @@
+[package]
+name = "mewser-android-ffi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "mewser_android"
+crate-type = ["rlib", "cdylib"]
+
+[dependencies]
+jni.workspace = true
+mewser-daemon.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread"] }
+
+[dev-dependencies]
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }

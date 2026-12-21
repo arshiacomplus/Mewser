@@ -1,256 +1,197 @@
-use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{SocketAddr, TcpListener, TcpStream};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::thread::{self, JoinHandle};
-use std::time::Duration;
 
-use serde::Deserialize;
+use axum::extract::State;
+use axum::http::header::{ACCEPT_ENCODING, AUTHORIZATION, CONTENT_ENCODING, CONTENT_TYPE};
+use axum::http::{HeaderMap, HeaderValue, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use mewser_proto::{
+    encode_zstd_json, ApiError, ErrorCode, ExtractRequest, HealthResponse, SearchRequest,
+    CONTENT_ENCODING_ZSTD, DEFAULT_ZSTD_LEVEL,
+};
+use reqwest::Client;
+use serde::Serialize;
 
-use crate::error::GatewayError;
-use crate::Gateway;
+use crate::config::GatewayConfig;
+use crate::extractor::extract_page;
+use crate::fetcher::{build_http_client, fetch_html};
+use crate::search::run_search;
 
-#[derive(Deserialize)]
-struct ExtractRequest {
-    url: String,
+struct AppState {
+    config: GatewayConfig,
+    client: Client,
 }
 
-pub struct GatewayServer {
-    listener: TcpListener,
-    gateway: Arc<Gateway>,
-    shutdown: Arc<AtomicBool>,
+pub fn build_router(config: GatewayConfig) -> Router {
+    let client = build_http_client(config.fetch_timeout);
+    let state = Arc::new(AppState { config, client });
+
+    Router::new()
+        .route("/health", get(health_handler))
+        .route("/extract", post(extract_handler))
+        .route("/search", post(search_handler))
+        .with_state(state)
 }
 
-impl GatewayServer {
-    pub fn bind(addr: SocketAddr, gateway: Gateway) -> std::io::Result<Self> {
-        let listener = TcpListener::bind(addr)?;
-        listener.set_nonblocking(true)?;
+async fn health_handler(headers: HeaderMap) -> Response {
+    let payload = HealthResponse {
+        status: "ok".into(),
+        version: env!("CARGO_PKG_VERSION").into(),
+    };
+    encode_response(StatusCode::OK, wants_zstd(&headers), &payload)
+}
 
-        Ok(Self {
-            listener,
-            gateway: Arc::new(gateway),
-            shutdown: Arc::new(AtomicBool::new(false)),
-        })
+async fn extract_handler(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(req): Json<ExtractRequest>,
+) -> Response {
+    let zstd = wants_zstd(&headers);
+    if let Err(err) = check_auth(&state.config, &headers) {
+        return encode_api_error(zstd, err);
     }
 
-    pub fn local_addr(&self) -> std::io::Result<SocketAddr> {
-        self.listener.local_addr()
+    let fetched = match fetch_html(
+        &state.client,
+        &req.url,
+        state.config.max_html_bytes,
+        state.config.max_redirects,
+        state.config.allow_loopback_for_testing,
+    )
+    .await
+    {
+        Ok(res) => res,
+        Err(err) => return encode_api_error(zstd, err),
+    };
+
+    let page = extract_page(&fetched.html, &fetched.final_url, req.max_chars);
+    encode_response(StatusCode::OK, zstd, &page)
+}
+
+async fn search_handler(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(req): Json<SearchRequest>,
+) -> Response {
+    let zstd = wants_zstd(&headers);
+    if let Err(err) = check_auth(&state.config, &headers) {
+        return encode_api_error(zstd, err);
     }
 
-    pub fn spawn(self) -> (GatewayServerHandle, JoinHandle<()>) {
-        let shutdown_thread = Arc::clone(&self.shutdown);
-        let shutdown_handle = Arc::clone(&self.shutdown);
-        let listener = self.listener;
-        let gateway = self.gateway;
-
-        let thread_handle = thread::spawn(move || {
-            while !shutdown_thread.load(Ordering::Relaxed) {
-                match listener.accept() {
-                    Ok((stream, _)) => {
-                        let gw = Arc::clone(&gateway);
-                        thread::spawn(move || {
-                            let _ = handle_connection(stream, &gw);
-                        });
-                    }
-                    Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                        thread::sleep(Duration::from_millis(10));
-                    }
-                    Err(_) => break,
-                }
-            }
-        });
-
-        let handle = GatewayServerHandle {
-            shutdown: shutdown_handle,
-        };
-        (handle, thread_handle)
+    match run_search(&state.client, &state.config.search_backend, &req).await {
+        Ok(resp) => encode_response(StatusCode::OK, zstd, &resp),
+        Err(err) => encode_api_error(zstd, err),
     }
 }
 
-pub struct GatewayServerHandle {
-    shutdown: Arc<AtomicBool>,
-}
+fn check_auth(config: &GatewayConfig, headers: &HeaderMap) -> Result<(), ApiError> {
+    let Some(expected) = config.auth_token.as_deref() else {
+        return Ok(());
+    };
+    let provided = headers
+        .get(AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(extract_bearer_token)
+        .ok_or_else(unauthorized)?;
 
-impl GatewayServerHandle {
-    pub fn stop(&self) {
-        self.shutdown.store(true, Ordering::Relaxed);
+    if ct_eq(expected.as_bytes(), provided.as_bytes()) {
+        Ok(())
+    } else {
+        Err(unauthorized())
     }
 }
 
-fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
-        return false;
+fn extract_bearer_token(header: &str) -> Option<&str> {
+    let (scheme, token) = header.trim().split_once(' ')?;
+    if scheme.eq_ignore_ascii_case("bearer") {
+        let trimmed = token.trim();
+        (!trimmed.is_empty()).then_some(trimmed)
+    } else {
+        None
     }
-    let mut diff = 0u8;
-    for (&x, &y) in a.iter().zip(b.iter()) {
-        diff |= x ^ y;
+}
+
+fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+    let max_len = a.len().max(b.len());
+    let mut diff = a.len() ^ b.len();
+    for i in 0..max_len {
+        let ba = a.get(i).copied().unwrap_or(0);
+        let bb = b.get(i).copied().unwrap_or(0);
+        diff |= usize::from(ba ^ bb);
     }
     diff == 0
 }
 
-fn handle_connection(mut stream: TcpStream, gateway: &Gateway) -> std::io::Result<()> {
-    stream.set_read_timeout(Some(Duration::from_secs(15)))?;
-    stream.set_write_timeout(Some(Duration::from_secs(30)))?;
-
-    let mut reader = BufReader::new(stream.try_clone()?);
-    let mut request_line = String::new();
-    if reader.read_line(&mut request_line)? == 0 {
-        return Ok(());
+fn unauthorized() -> ApiError {
+    ApiError {
+        code: ErrorCode::Unauthorized,
+        message: "missing or invalid bearer token".into(),
     }
+}
 
-    let parts: Vec<&str> = request_line.split_whitespace().collect();
-    if parts.len() < 2 {
-        send_response(&mut stream, 400, r#"{"error":"Malformed HTTP request"}"#)?;
-        return Ok(());
-    }
-
-    let method = parts[0];
-    let path = parts[1];
-
-    let mut content_length = 0usize;
-    let mut auth_header: Option<String> = None;
-    loop {
-        let mut header_line = String::new();
-        if reader.read_line(&mut header_line)? == 0 || header_line == "\r\n" || header_line == "\n"
-        {
-            break;
-        }
-        if let Some((name, val)) = header_line.split_once(':') {
-            let name_trim = name.trim();
-            if name_trim.eq_ignore_ascii_case("content-length") {
-                if let Ok(len) = val.trim().parse::<usize>() {
-                    content_length = len;
+fn wants_zstd(headers: &HeaderMap) -> bool {
+    headers
+        .get(ACCEPT_ENCODING)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|raw| {
+            raw.split(',').any(|part| {
+                let mut segs = part.split(';');
+                let enc = segs.next().unwrap_or("").trim();
+                if !enc.eq_ignore_ascii_case(CONTENT_ENCODING_ZSTD) {
+                    return false;
                 }
-            } else if name_trim.eq_ignore_ascii_case("authorization") {
-                auth_header = Some(val.trim().to_string());
-            }
-        }
-    }
-
-    if method == "GET" && path == "/health" {
-        send_response(&mut stream, 200, r#"{"status":"ok"}"#)?;
-        return Ok(());
-    }
-
-    if let Some(expected_token) = &gateway.config().auth_token {
-        let is_valid = match auth_header.as_deref() {
-            Some(header_val) => {
-                let parts: Vec<&str> = header_val.split_whitespace().collect();
-                if parts.len() == 2 && parts[0].eq_ignore_ascii_case("Bearer") {
-                    constant_time_eq(parts[1].as_bytes(), expected_token.as_bytes())
-                } else {
-                    false
+                for param in segs {
+                    if let Some((k, v)) = param.split_once('=') {
+                        if k.trim().eq_ignore_ascii_case("q")
+                            && v.trim().parse::<f32>().is_ok_and(|q| q <= 0.0)
+                        {
+                            return false;
+                        }
+                    }
                 }
-            }
-            None => false,
-        };
+                true
+            })
+        })
+}
 
-        if !is_valid {
-            send_response(&mut stream, 401, r#"{"error":"Unauthorized"}"#)?;
-            return Ok(());
-        }
-    }
-
-    let target_url = if method == "GET" && path.starts_with("/extract") {
-        match extract_url_from_query(path) {
-            Some(u) => u,
-            None => {
-                send_response(
-                    &mut stream,
-                    400,
-                    r#"{"error":"Missing or invalid 'url' query parameter"}"#,
-                )?;
-                return Ok(());
-            }
-        }
-    } else if method == "POST" && path == "/extract" {
-        if content_length == 0 || content_length > 1024 * 64 {
-            send_response(
-                &mut stream,
-                400,
-                r#"{"error":"Invalid request payload size"}"#,
-            )?;
-            return Ok(());
-        }
-
-        let mut body = vec![0u8; content_length];
-        reader.read_exact(&mut body)?;
-
-        match serde_json::from_slice::<ExtractRequest>(&body) {
-            Ok(req) => req.url,
-            Err(_) => {
-                send_response(
-                    &mut stream,
-                    400,
-                    r#"{"error":"Invalid JSON body; expected {\"url\":\"...\"}"}"#,
-                )?;
-                return Ok(());
-            }
-        }
-    } else {
-        send_response(&mut stream, 404, r#"{"error":"Endpoint not found"}"#)?;
-        return Ok(());
+fn encode_api_error(zstd: bool, err: ApiError) -> Response {
+    let status = match err.code {
+        ErrorCode::InvalidUrl => StatusCode::BAD_REQUEST,
+        ErrorCode::SsrfBlocked => StatusCode::FORBIDDEN,
+        ErrorCode::Unauthorized => StatusCode::UNAUTHORIZED,
+        ErrorCode::PayloadTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
+        ErrorCode::UpstreamFailed | ErrorCode::SearchFailed => StatusCode::BAD_GATEWAY,
+        ErrorCode::Internal => StatusCode::INTERNAL_SERVER_ERROR,
     };
-
-    match gateway.extract(&target_url) {
-        Ok(page) => {
-            let json = serde_json::to_string(&page).unwrap_or_else(|_| "{}".to_string());
-            send_response(&mut stream, 200, &json)?;
-        }
-        Err(err) => {
-            let (status, msg) = error_to_response(&err);
-            let resp = serde_json::json!({ "error": msg }).to_string();
-            send_response(&mut stream, status, &resp)?;
-        }
-    }
-
-    Ok(())
+    encode_response(status, zstd, &err)
 }
 
-fn extract_url_from_query(path: &str) -> Option<String> {
-    let (_, query) = path.split_once('?')?;
-    for (k, v) in url::form_urlencoded::parse(query.as_bytes()) {
-        if k == "url" && !v.trim().is_empty() {
-            return Some(v.into_owned());
+fn encode_response<T: Serialize>(status: StatusCode, zstd: bool, value: &T) -> Response {
+    if zstd {
+        if let Ok(compressed) = encode_zstd_json(value, DEFAULT_ZSTD_LEVEL) {
+            let mut resp = (status, compressed).into_response();
+            resp.headers_mut()
+                .insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+            resp.headers_mut().insert(
+                CONTENT_ENCODING,
+                HeaderValue::from_static(CONTENT_ENCODING_ZSTD),
+            );
+            return resp;
         }
     }
-    None
-}
 
-fn error_to_response(err: &GatewayError) -> (u16, String) {
-    match err {
-        GatewayError::InvalidUrl(_)
-        | GatewayError::UnsupportedScheme(_)
-        | GatewayError::CredentialsNotAllowed => (400, err.to_string()),
-        GatewayError::SsrfBlocked { .. } => (403, err.to_string()),
-        GatewayError::ResponseTooLarge { .. } => (413, err.to_string()),
-        GatewayError::Timeout(_) => (504, err.to_string()),
-        _ => (502, err.to_string()),
+    match serde_json::to_vec(value) {
+        Ok(json) => {
+            let mut resp = (status, json).into_response();
+            resp.headers_mut()
+                .insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+            resp
+        }
+        Err(_) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            r#"{"code":"internal","message":"serialization failed"}"#,
+        )
+            .into_response(),
     }
-}
-
-fn send_response(stream: &mut TcpStream, status_code: u16, body: &str) -> std::io::Result<()> {
-    let status_text = match status_code {
-        200 => "OK",
-        400 => "Bad Request",
-        401 => "Unauthorized",
-        403 => "Forbidden",
-        404 => "Not Found",
-        413 => "Payload Too Large",
-        502 => "Bad Gateway",
-        504 => "Gateway Timeout",
-        _ => "Internal Server Error",
-    };
-
-    let response = format!(
-        "HTTP/1.1 {status_code} {status_text}\r\n\
-         Content-Type: application/json; charset=utf-8\r\n\
-         Content-Length: {}\r\n\
-         Connection: close\r\n\r\n\
-         {body}",
-        body.len()
-    );
-
-    stream.write_all(response.as_bytes())?;
-    stream.flush()
 }

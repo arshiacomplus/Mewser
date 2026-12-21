@@ -1,358 +1,302 @@
-use scraper::{ElementRef, Html, Selector};
 use std::collections::HashSet;
+
+use mewser_proto::{ContentBlock, ExtractedPage, HeadingItem, LinkItem};
+use scraper::{ElementRef, Html, Node, Selector};
 use url::Url;
 
-use crate::models::{ContentBlock, ExtractedPage, HeadingItem, ImagePlaceholder, LinkItem};
+const NOISE_TAGS: &[&str] = &[
+    "script", "style", "noscript", "svg", "nav", "footer", "aside", "header", "form",
+];
 
-pub fn extract_page(raw_html: &str, base_url: &Url) -> ExtractedPage {
-    let document = Html::parse_document(raw_html);
+pub fn extract_page(html: &str, base_url: &Url, max_chars: Option<usize>) -> ExtractedPage {
+    let doc = Html::parse_document(html);
+    let title = select_first_text(&doc, "title").unwrap_or_default();
+    let description = select_meta_description(&doc);
+    let root = choose_content_root(&doc);
 
-    let title = extract_title(&document, base_url);
-    let description = extract_description(&document);
-
-    let container = select_primary_container(&document);
-
-    let mut content = Vec::new();
-    let mut headings = Vec::new();
-    let mut images = Vec::new();
-    let mut image_counter = 0usize;
-
-    walk_content_tree(
-        container,
+    let mut state = ExtractState {
         base_url,
-        &mut content,
-        &mut headings,
-        &mut images,
-        &mut image_counter,
-    );
+        max_chars,
+        used_chars: 0,
+        headings: Vec::new(),
+        content: Vec::new(),
+        links: Vec::new(),
+        seen_links: HashSet::new(),
+    };
 
-    let links = extract_links(&container, base_url);
+    if let Some(root_el) = root {
+        walk_node(root_el, &mut state);
+    }
 
     ExtractedPage {
         url: base_url.to_string(),
         title,
         description,
-        headings,
-        content,
-        links,
-        images,
+        headings: state.headings,
+        content: state.content,
+        links: state.links,
     }
 }
 
-fn extract_title(document: &Html, base_url: &Url) -> String {
-    let title_sel = Selector::parse("title").unwrap();
-    if let Some(el) = document.select(&title_sel).next() {
-        let t = collapse_whitespace(&el.text().collect::<Vec<_>>().join(" "));
-        if !t.is_empty() {
-            return t;
-        }
-    }
-
-    let meta_og_sel = Selector::parse("meta[property='og:title']").unwrap();
-    if let Some(el) = document.select(&meta_og_sel).next() {
-        if let Some(c) = el.value().attr("content") {
-            let t = collapse_whitespace(c);
-            if !t.is_empty() {
-                return t;
-            }
-        }
-    }
-
-    let h1_sel = Selector::parse("h1").unwrap();
-    if let Some(el) = document.select(&h1_sel).next() {
-        let t = collapse_whitespace(&el.text().collect::<Vec<_>>().join(" "));
-        if !t.is_empty() {
-            return t;
-        }
-    }
-
-    base_url.host_str().unwrap_or("Untitled").to_string()
+struct ExtractState<'a> {
+    base_url: &'a Url,
+    max_chars: Option<usize>,
+    used_chars: usize,
+    headings: Vec<HeadingItem>,
+    content: Vec<ContentBlock>,
+    links: Vec<LinkItem>,
+    seen_links: HashSet<String>,
 }
 
-fn extract_description(document: &Html) -> Option<String> {
-    let meta_desc_sel = Selector::parse("meta[name='description']").unwrap();
-    if let Some(el) = document.select(&meta_desc_sel).next() {
-        if let Some(c) = el.value().attr("content") {
-            let desc = collapse_whitespace(c);
-            if !desc.is_empty() {
-                return Some(desc);
-            }
-        }
+impl ExtractState<'_> {
+    fn remaining_chars(&self) -> Option<usize> {
+        self.max_chars
+            .map(|max| max.saturating_sub(self.used_chars))
     }
 
-    let meta_og_desc_sel = Selector::parse("meta[property='og:description']").unwrap();
-    if let Some(el) = document.select(&meta_og_desc_sel).next() {
-        if let Some(c) = el.value().attr("content") {
-            let desc = collapse_whitespace(c);
-            if !desc.is_empty() {
-                return Some(desc);
-            }
-        }
+    fn is_full(&self) -> bool {
+        self.remaining_chars() == Some(0)
     }
 
-    None
-}
-
-fn select_primary_container<'a>(document: &'a Html) -> ElementRef<'a> {
-    let article_sel = Selector::parse("article").unwrap();
-    if let Some(el) = document.select(&article_sel).next() {
-        let text_len: usize = el.text().map(|t| t.trim().len()).sum();
-        if text_len > 40 {
-            return el;
-        }
-    }
-
-    let main_sel = Selector::parse("main").unwrap();
-    if let Some(el) = document.select(&main_sel).next() {
-        let text_len: usize = el.text().map(|t| t.trim().len()).sum();
-        if text_len > 40 {
-            return el;
-        }
-    }
-
-    let body_sel = Selector::parse("body").unwrap();
-    if let Some(el) = document.select(&body_sel).next() {
-        return el;
-    }
-
-    document.root_element()
-}
-
-fn walk_content_tree(
-    element: ElementRef<'_>,
-    base_url: &Url,
-    content: &mut Vec<ContentBlock>,
-    headings: &mut Vec<HeadingItem>,
-    images: &mut Vec<ImagePlaceholder>,
-    counter: &mut usize,
-) {
-    let tag = element.value().name();
-
-    match tag {
-        "script" | "style" | "noscript" | "template" | "svg" | "canvas" | "iframe" | "nav"
-        | "footer" | "header" | "aside" => {
-            return;
-        }
-
-        "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => {
-            let level = tag[1..].parse::<u8>().unwrap_or(1);
-            let text = collapse_whitespace(&element.text().collect::<Vec<_>>().join(" "));
-            if !text.is_empty() {
-                headings.push(HeadingItem {
-                    level,
-                    text: text.clone(),
-                });
-                content.push(ContentBlock::Heading { level, text });
-            }
-            return;
-        }
-
-        "p" => {
-            let text = collapse_whitespace(&element.text().collect::<Vec<_>>().join(" "));
-            if !text.is_empty() {
-                content.push(ContentBlock::Paragraph { text });
-            }
-
-            let img_sel = Selector::parse("img").unwrap();
-            for img_el in element.select(&img_sel) {
-                record_image(img_el, base_url, content, images, counter);
-            }
-            return;
-        }
-
-        "ul" | "ol" => {
-            let li_sel = Selector::parse(":scope > li, li").unwrap();
-            let mut items = Vec::new();
-            for li in element.select(&li_sel) {
-                let item_text = collapse_whitespace(&li.text().collect::<Vec<_>>().join(" "));
-                if !item_text.is_empty() {
-                    items.push(item_text);
-                }
-            }
-            if !items.is_empty() {
-                content.push(ContentBlock::List { items });
-            }
-            return;
-        }
-
-        "img" => {
-            record_image(element, base_url, content, images, counter);
-            return;
-        }
-
-        _ => {}
-    }
-
-    for child in element.children() {
-        if let Some(child_el) = ElementRef::wrap(child) {
-            walk_content_tree(child_el, base_url, content, headings, images, counter);
-        }
-    }
-}
-
-fn record_image(
-    element: ElementRef<'_>,
-    base_url: &Url,
-    content: &mut Vec<ContentBlock>,
-    images: &mut Vec<ImagePlaceholder>,
-    counter: &mut usize,
-) {
-    let src = match element.value().attr("src") {
-        Some(s) if !s.trim().is_empty() => s.trim(),
-        _ => return,
-    };
-
-    let resolved_src = match base_url.join(src) {
-        Ok(u) => u.to_string(),
-        Err(_) => src.to_string(),
-    };
-
-    let alt = element
-        .value()
-        .attr("alt")
-        .map(collapse_whitespace)
-        .filter(|a| !a.is_empty());
-
-    *counter += 1;
-    let placeholder = ImagePlaceholder {
-        id: *counter,
-        src: resolved_src.clone(),
-        alt: alt.clone(),
-    };
-
-    images.push(placeholder);
-    content.push(ContentBlock::ImagePlaceholder {
-        id: *counter,
-        src: resolved_src,
-        alt,
-    });
-}
-
-const MAX_EXTRACTED_LINKS: usize = 120;
-
-fn is_link_noise(text: &str) -> bool {
-    let t = text.trim();
-    if t.is_empty() || t == "↑" || t == "^" {
-        return true;
-    }
-    if t.starts_with('[') && t.ends_with(']') && t.len() <= 24 {
-        return true;
-    }
-    false
-}
-
-fn extract_links(container: &ElementRef<'_>, base_url: &Url) -> Vec<LinkItem> {
-    let a_sel = Selector::parse("a[href]").unwrap();
-    let mut links = Vec::new();
-    let mut seen_urls = HashSet::new();
-
-    for el in container.select(&a_sel) {
-        if links.len() >= MAX_EXTRACTED_LINKS {
-            break;
-        }
-
-        let href_attr = match el.value().attr("href") {
-            Some(h) if !h.trim().is_empty() => h.trim(),
-            _ => continue,
+    fn take_text(&mut self, text: &str) -> Option<String> {
+        let out = match self.remaining_chars() {
+            Some(0) => return None,
+            Some(rem) => truncate_chars(text, rem),
+            None => text.to_string(),
         };
-
-        if href_attr.starts_with('#') || href_attr.starts_with("javascript:") {
-            continue;
+        if out.is_empty() {
+            return None;
         }
+        self.used_chars = self.used_chars.saturating_add(out.chars().count());
+        Some(out)
+    }
 
-        let resolved_url = match base_url.join(href_attr) {
-            Ok(u) => u,
-            Err(_) => continue,
+    fn record_link(&mut self, el: ElementRef<'_>) {
+        let Some(href) = el.value().attr("href") else {
+            return;
         };
-
-        let scheme = resolved_url.scheme();
-        if scheme != "http" && scheme != "https" {
-            continue;
+        let Some(resolved) = resolve_http_url(self.base_url, href) else {
+            return;
+        };
+        if !self.seen_links.insert(resolved.clone()) {
+            return;
         }
-
-        let text = collapse_whitespace(&el.text().collect::<Vec<_>>().join(" "));
-        if is_link_noise(&text) {
-            continue;
-        }
-
-        let href_str = resolved_url.to_string();
-        if seen_urls.insert(href_str.clone()) {
-            links.push(LinkItem {
+        let text = collapse_ws(&collect_text(el));
+        if !text.is_empty() {
+            self.links.push(LinkItem {
                 text,
-                href: href_str,
+                href: resolved,
             });
         }
     }
-
-    links
 }
 
-fn collapse_whitespace(s: &str) -> String {
-    s.split_whitespace().collect::<Vec<_>>().join(" ")
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn extract_simple_article_with_metadata() {
-        let html = r#"
-            <!DOCTYPE html>
-            <html>
-            <head>
-                <title>Test Page Title</title>
-                <meta name="description" content="This is a test description.">
-            </head>
-            <body>
-                <nav><a href="/home">Home</a></nav>
-                <article>
-                    <h1>Main Headline</h1>
-                    <p>First paragraph with informative text.</p>
-                    <img src="/assets/photo.jpg" alt="A test photo">
-                    <ul>
-                        <li>Item one</li>
-                        <li>Item two</li>
-                    </ul>
-                    <p>Read more at <a href="/more">More Info</a>.</p>
-                </article>
-                <footer><p>Copyright 2026</p></footer>
-                <script>console.log("noisy tracking script");</script>
-            </body>
-            </html>
-        "#;
-
-        let base_url = Url::parse("https://example.com/blog/post1").unwrap();
-        let page = extract_page(html, &base_url);
-
-        assert_eq!(page.title, "Test Page Title");
-        assert_eq!(
-            page.description.as_deref(),
-            Some("This is a test description.")
-        );
-        assert_eq!(page.headings.len(), 1);
-        assert_eq!(page.headings[0].text, "Main Headline");
-
-        assert_eq!(page.images.len(), 1);
-        assert_eq!(page.images[0].src, "https://example.com/assets/photo.jpg");
-        assert_eq!(page.images[0].alt.as_deref(), Some("A test photo"));
-
-        assert_eq!(page.links.len(), 1);
-        assert_eq!(page.links[0].text, "More Info");
-        assert_eq!(page.links[0].href, "https://example.com/more");
-
-        let p_count = page
-            .content
-            .iter()
-            .filter(|b| matches!(b, ContentBlock::Paragraph { .. }))
-            .count();
-        assert_eq!(p_count, 2);
-
-        let list_count = page
-            .content
-            .iter()
-            .filter(|b| matches!(b, ContentBlock::List { .. }))
-            .count();
-        assert_eq!(list_count, 1);
+fn walk_node(el: ElementRef<'_>, state: &mut ExtractState<'_>) {
+    let tag = el.value().name();
+    if NOISE_TAGS.contains(&tag) {
+        return;
     }
+
+    // Collect links even if content hits max_chars? Stop content once full.
+    if tag == "a" {
+        state.record_link(el);
+    }
+
+    if state.is_full() {
+        return;
+    }
+
+    if let Some(level) = heading_level(tag) {
+        collect_links_inside(el, state);
+        let raw = collapse_ws(&collect_text(el));
+        if let Some(text) = state.take_text(&raw) {
+            state.headings.push(HeadingItem {
+                level,
+                text: text.clone(),
+            });
+            state.content.push(ContentBlock::Heading { level, text });
+        }
+        return;
+    }
+
+    match tag {
+        "p" => {
+            collect_links_inside(el, state);
+            let raw = collapse_ws(&collect_text(el));
+            if let Some(text) = state.take_text(&raw) {
+                state.content.push(ContentBlock::Paragraph { text });
+            }
+        }
+        "ul" | "ol" => {
+            collect_links_inside(el, state);
+            let mut items = Vec::new();
+            for child in el.children() {
+                let Some(li) = ElementRef::wrap(child) else {
+                    continue;
+                };
+                if li.value().name() != "li" {
+                    continue;
+                }
+                let raw = collapse_ws(&collect_text(li));
+                if let Some(text) = state.take_text(&raw) {
+                    items.push(text);
+                }
+                if state.is_full() {
+                    break;
+                }
+            }
+            if !items.is_empty() {
+                state.content.push(ContentBlock::List { items });
+            }
+        }
+        "blockquote" => {
+            collect_links_inside(el, state);
+            let raw = collapse_ws(&collect_text(el));
+            if let Some(text) = state.take_text(&raw) {
+                state.content.push(ContentBlock::Quote { text });
+            }
+        }
+        "pre" => {
+            let raw = normalize_code_text(&collect_text(el));
+            if let Some(text) = state.take_text(&raw) {
+                state.content.push(ContentBlock::CodeBlock { text });
+            }
+        }
+        "img" => {
+            if let Some(block) = extract_image(el, state.base_url) {
+                state.content.push(block);
+            }
+        }
+        _ => {
+            for child in el.children() {
+                if let Some(child_el) = ElementRef::wrap(child) {
+                    walk_node(child_el, state);
+                }
+            }
+        }
+    }
+}
+
+fn collect_links_inside(root: ElementRef<'_>, state: &mut ExtractState<'_>) {
+    for child in root.children() {
+        let Some(el) = ElementRef::wrap(child) else {
+            continue;
+        };
+        if NOISE_TAGS.contains(&el.value().name()) {
+            continue;
+        }
+        if el.value().name() == "a" {
+            state.record_link(el);
+        }
+        collect_links_inside(el, state);
+    }
+}
+
+fn extract_image(el: ElementRef<'_>, base_url: &Url) -> Option<ContentBlock> {
+    let raw_src = el.value().attr("src")?.trim();
+    if raw_src.is_empty() || raw_src.starts_with("data:") {
+        return None;
+    }
+    let alt = el
+        .value()
+        .attr("alt")
+        .map(collapse_ws)
+        .filter(|a| a.chars().count() >= 2)?;
+    if is_tiny_dimension(el.value().attr("width")) || is_tiny_dimension(el.value().attr("height")) {
+        return None;
+    }
+    let src = resolve_http_url(base_url, raw_src)?;
+    Some(ContentBlock::ImagePlaceholder {
+        alt: Some(alt),
+        src,
+    })
+}
+
+fn is_tiny_dimension(raw: Option<&str>) -> bool {
+    raw.and_then(|v| v.trim().trim_end_matches("px").parse::<u32>().ok())
+        .is_some_and(|px| px <= 32)
+}
+
+fn choose_content_root(doc: &Html) -> Option<ElementRef<'_>> {
+    for sel_str in ["article", "main", "body"] {
+        let Ok(sel) = Selector::parse(sel_str) else {
+            continue;
+        };
+        if let Some(el) = doc.select(&sel).find(|el| {
+            let text = collect_text(*el);
+            !text.trim().is_empty()
+        }) {
+            return Some(el);
+        }
+    }
+    let sel = Selector::parse("html").ok()?;
+    doc.select(&sel).next()
+}
+
+fn select_first_text(doc: &Html, selector: &str) -> Option<String> {
+    let sel = Selector::parse(selector).ok()?;
+    let el = doc.select(&sel).next()?;
+    let text = collapse_ws(&collect_text(el));
+    (!text.is_empty()).then_some(text)
+}
+
+fn select_meta_description(doc: &Html) -> Option<String> {
+    let sel = Selector::parse(r#"meta[name="description"]"#).ok()?;
+    let content = doc.select(&sel).next()?.value().attr("content")?;
+    let trimmed = collapse_ws(content);
+    (!trimmed.is_empty()).then_some(trimmed)
+}
+
+fn collect_text(el: ElementRef<'_>) -> String {
+    let mut out = String::new();
+    collect_text_inner(el, &mut out);
+    out
+}
+
+fn collect_text_inner(el: ElementRef<'_>, out: &mut String) {
+    for child in el.children() {
+        match child.value() {
+            Node::Text(text) => out.push_str(&text.text),
+            Node::Element(_) => {
+                if let Some(child_el) = ElementRef::wrap(child) {
+                    if !NOISE_TAGS.contains(&child_el.value().name()) {
+                        collect_text_inner(child_el, out);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn heading_level(tag: &str) -> Option<u8> {
+    match tag {
+        "h1" => Some(1),
+        "h2" => Some(2),
+        "h3" => Some(3),
+        "h4" => Some(4),
+        "h5" => Some(5),
+        "h6" => Some(6),
+        _ => None,
+    }
+}
+
+fn resolve_http_url(base_url: &Url, raw: &str) -> Option<String> {
+    let resolved = base_url.join(raw.trim()).ok()?;
+    match resolved.scheme() {
+        "http" | "https" => Some(resolved.into()),
+        _ => None,
+    }
+}
+
+pub(crate) fn collapse_ws(raw: &str) -> String {
+    raw.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn normalize_code_text(raw: &str) -> String {
+    raw.trim_matches('\n').trim_end().to_string()
+}
+
+fn truncate_chars(text: &str, max_chars: usize) -> String {
+    text.chars().take(max_chars).collect()
 }

@@ -1,159 +1,119 @@
-use std::io::Read;
+use std::time::Duration;
+
+use mewser_proto::{ApiError, ErrorCode};
+use reqwest::header::{CONTENT_LENGTH, LOCATION, USER_AGENT};
+use reqwest::{redirect, Client};
 use url::Url;
 
-use crate::config::GatewayConfig;
-use crate::error::GatewayError;
-use crate::ssrf::validate_destination_url;
+use crate::ssrf::validate_url_and_resolve;
 
-pub struct SafeFetcher {
-    agent: ureq::Agent,
-    config: GatewayConfig,
+const GATEWAY_USER_AGENT: &str = "MewserGateway/0.2";
+
+pub struct FetchResult {
+    pub final_url: Url,
+    pub html: String,
 }
 
-impl SafeFetcher {
-    pub fn new(config: GatewayConfig) -> Self {
-        let allow_loopback = config.allow_loopback_for_testing;
+pub fn build_http_client(timeout: Duration) -> Client {
+    Client::builder()
+        .redirect(redirect::Policy::none())
+        .timeout(timeout)
+        .build()
+        .expect("failed to build gateway HTTP client")
+}
 
-        let agent = ureq::builder()
-            .timeout_connect(config.connect_timeout)
-            .timeout_read(config.read_timeout)
-            .redirects(0)
-            .resolver(
-                move |netloc: &str| -> std::io::Result<Vec<std::net::SocketAddr>> {
-                    let (host, port_str) = netloc.rsplit_once(':').ok_or_else(|| {
-                        std::io::Error::new(
-                            std::io::ErrorKind::InvalidInput,
-                            "Missing port in resolver address",
-                        )
-                    })?;
+pub async fn fetch_html(
+    client: &Client,
+    raw_url: &str,
+    max_html_bytes: usize,
+    max_redirects: usize,
+    allow_loopback: bool,
+) -> Result<FetchResult, ApiError> {
+    let mut current = raw_url.to_string();
 
-                    let port: u16 = port_str
-                        .parse()
-                        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
+    for hop in 0..=max_redirects {
+        // Redirect hops never inherit the test-only loopback allowance so
+        // redirect-to-localhost SSRF checks always stay active.
+        let allow_hop_loopback = allow_loopback && hop == 0;
+        let (url, _addrs) = validate_url_and_resolve(&current, allow_hop_loopback).await?;
 
-                    let host_clean = if host.starts_with('[') && host.ends_with(']') {
-                        &host[1..host.len() - 1]
-                    } else {
-                        host
-                    };
+        let mut resp = client
+            .get(url.clone())
+            .header(USER_AGENT, GATEWAY_USER_AGENT)
+            .send()
+            .await
+            .map_err(|e| ApiError {
+                code: ErrorCode::UpstreamFailed,
+                message: format!("upstream request failed: {}", e.without_url()),
+            })?;
 
-                    crate::ssrf::resolve_and_validate(host_clean, port, allow_loopback).map_err(
-                        |e| {
-                            std::io::Error::new(std::io::ErrorKind::PermissionDenied, e.to_string())
-                        },
-                    )
-                },
-            )
-            .build();
-
-        Self { agent, config }
-    }
-
-    pub fn fetch(&self, raw_url: &str) -> Result<(String, Url), GatewayError> {
-        let allow_loopback = self.config.allow_loopback_for_testing;
-        let mut current_url = validate_destination_url(raw_url, allow_loopback)?;
-        let mut redirect_count = 0usize;
-
-        loop {
-            let resp = match self
-                .agent
-                .get(current_url.as_str())
-                .set("User-Agent", &self.config.user_agent)
-                .set(
-                    "Accept",
-                    "text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.8",
-                )
-                .call()
-            {
-                Ok(r) => r,
-                Err(ureq::Error::Status(code, r)) => {
-                    if (300..=399).contains(&code) {
-                        r
-                    } else {
-                        return Err(GatewayError::HttpError {
-                            status: code,
-                            message: format!("HTTP request failed with status {code}"),
-                        });
-                    }
-                }
-                Err(ureq::Error::Transport(t)) => {
-                    let msg = t.to_string();
-                    if msg.contains("SSRF defense blocked") || msg.contains("PermissionDenied") {
-                        return Err(GatewayError::SsrfBlocked {
-                            target: current_url.to_string(),
-                            reason: msg,
-                        });
-                    }
-                    if t.kind() == ureq::ErrorKind::Io && msg.contains("timed out") {
-                        return Err(GatewayError::Timeout("connection or read".to_string()));
-                    }
-                    return Err(GatewayError::Network(msg));
-                }
-            };
-
-            let status = resp.status();
-            if (300..=399).contains(&status) {
-                redirect_count += 1;
-                if redirect_count > self.config.max_redirects {
-                    return Err(GatewayError::RedirectLimitExceeded(
-                        self.config.max_redirects,
-                    ));
-                }
-
-                let location = resp
-                    .header("Location")
-                    .ok_or_else(|| GatewayError::HttpError {
-                        status,
-                        message: "Redirect response missing Location header".to_string(),
-                    })?;
-
-                let next_url = current_url.join(location).map_err(|e| {
-                    GatewayError::InvalidUrl(format!("Invalid redirect Location header: {e}"))
+        let status = resp.status();
+        if status.is_redirection() {
+            if hop == max_redirects {
+                return Err(ApiError {
+                    code: ErrorCode::UpstreamFailed,
+                    message: "too many redirects".into(),
+                });
+            }
+            let location = resp
+                .headers()
+                .get(LOCATION)
+                .and_then(|v| v.to_str().ok())
+                .ok_or_else(|| ApiError {
+                    code: ErrorCode::UpstreamFailed,
+                    message: "redirect response missing Location header".into(),
                 })?;
-
-                current_url = validate_destination_url(next_url.as_str(), allow_loopback)?;
-                continue;
-            }
-
-            if let Some(cl_str) = resp.header("Content-Length") {
-                if let Ok(cl) = cl_str.parse::<usize>() {
-                    if cl > self.config.max_response_bytes {
-                        return Err(GatewayError::ResponseTooLarge {
-                            limit: self.config.max_response_bytes,
-                            received: cl,
-                        });
-                    }
-                }
-            }
-
-            let mut reader = resp.into_reader();
-            let mut body = Vec::new();
-            let mut chunk = [0u8; 8192];
-
-            loop {
-                let n = reader.read(&mut chunk).map_err(|e| {
-                    if e.kind() == std::io::ErrorKind::TimedOut {
-                        GatewayError::Timeout("reading response body".to_string())
-                    } else {
-                        GatewayError::Network(format!("Failed reading response: {e}"))
-                    }
-                })?;
-
-                if n == 0 {
-                    break;
-                }
-
-                body.extend_from_slice(&chunk[..n]);
-                if body.len() > self.config.max_response_bytes {
-                    return Err(GatewayError::ResponseTooLarge {
-                        limit: self.config.max_response_bytes,
-                        received: body.len(),
-                    });
-                }
-            }
-
-            let html = String::from_utf8_lossy(&body).into_owned();
-            return Ok((html, current_url));
+            let next_url = url.join(location).map_err(|_| ApiError {
+                code: ErrorCode::InvalidUrl,
+                message: "invalid redirect Location URL".into(),
+            })?;
+            current = next_url.into();
+            continue;
         }
+
+        if !status.is_success() {
+            return Err(ApiError {
+                code: ErrorCode::UpstreamFailed,
+                message: format!("upstream returned HTTP {}", status.as_u16()),
+            });
+        }
+
+        if let Some(len) = resp
+            .headers()
+            .get(CONTENT_LENGTH)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.trim().parse::<usize>().ok())
+        {
+            if len > max_html_bytes {
+                return Err(ApiError {
+                    code: ErrorCode::PayloadTooLarge,
+                    message: format!("upstream HTML exceeds limit of {max_html_bytes} bytes"),
+                });
+            }
+        }
+
+        let mut buf = Vec::new();
+        while let Some(chunk) = resp.chunk().await.map_err(|e| ApiError {
+            code: ErrorCode::UpstreamFailed,
+            message: format!("failed reading upstream body: {}", e.without_url()),
+        })? {
+            if buf.len().saturating_add(chunk.len()) > max_html_bytes {
+                return Err(ApiError {
+                    code: ErrorCode::PayloadTooLarge,
+                    message: format!("upstream HTML exceeds limit of {max_html_bytes} bytes"),
+                });
+            }
+            buf.extend_from_slice(&chunk);
+        }
+
+        return Ok(FetchResult {
+            final_url: url,
+            html: String::from_utf8_lossy(&buf).into_owned(),
+        });
     }
+
+    Err(ApiError {
+        code: ErrorCode::UpstreamFailed,
+        message: "too many redirects".into(),
+    })
 }

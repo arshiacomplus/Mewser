@@ -1,0 +1,146 @@
+use std::io::ErrorKind;
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use axum::middleware;
+use axum::routing::{get, post};
+use axum::Router;
+use mewser_core::{load_config, CoreConfig, CoreError, MasterDnsController};
+use tokio::net::TcpListener;
+use tokio::sync::{oneshot, RwLock};
+use tokio::task::JoinHandle;
+
+use crate::auth::{auth_handler, security_middleware, AuthState};
+use crate::error::DaemonError;
+use crate::routes_api::{
+    connect_handler, disconnect_handler, events_handler, get_config_handler, post_config_handler,
+    status_handler,
+};
+use crate::routes_pages::{
+    asset_handler, go_handler, home_handler, read_handler, search_handler, settings_handler,
+};
+use crate::state::DaemonState;
+
+pub const DEFAULT_DAEMON_BIND: &str = "127.0.0.1:4041";
+
+#[derive(Debug, Clone)]
+pub struct DaemonConfig {
+    pub bind_addr: SocketAddr,
+    pub config_path: PathBuf,
+    pub masterdns_binary: Option<PathBuf>,
+    pub allow_loopback_target: bool,
+}
+
+impl DaemonConfig {
+    pub fn new(config_path: PathBuf) -> Self {
+        Self {
+            bind_addr: DEFAULT_DAEMON_BIND
+                .parse()
+                .expect("valid default daemon bind"),
+            config_path,
+            masterdns_binary: None,
+            allow_loopback_target: false,
+        }
+    }
+}
+
+pub struct DaemonHandle {
+    bound_addr: SocketAddr,
+    bootstrap_token: String,
+    shutdown_tx: Option<oneshot::Sender<()>>,
+    server_task: JoinHandle<()>,
+    controller: Arc<MasterDnsController>,
+}
+
+impl DaemonHandle {
+    pub fn bound_addr(&self) -> SocketAddr {
+        self.bound_addr
+    }
+
+    pub fn auth_url(&self) -> String {
+        format!("http://{}/auth?t={}", self.bound_addr, self.bootstrap_token)
+    }
+
+    pub async fn shutdown(mut self) {
+        if let Some(tx) = self.shutdown_tx.take() {
+            let _ = tx.send(());
+        }
+        let _ = self.server_task.await;
+        let _ = self.controller.stop().await;
+    }
+}
+
+pub async fn start_daemon(config: DaemonConfig) -> Result<DaemonHandle, DaemonError> {
+    if !config.bind_addr.ip().is_loopback() {
+        return Err(DaemonError::NonLoopbackBind(config.bind_addr.to_string()));
+    }
+
+    let core_config = load_or_default_config(&config.config_path)?;
+    let listener = TcpListener::bind(config.bind_addr)
+        .await
+        .map_err(|e| DaemonError::Io(e.to_string()))?;
+    let bound_addr = listener
+        .local_addr()
+        .map_err(|e| DaemonError::Io(e.to_string()))?;
+
+    let auth = Arc::new(AuthState::new(bound_addr.port()));
+    let bootstrap_token = auth.bootstrap_token().to_string();
+    let controller = Arc::new(MasterDnsController::new());
+
+    let state = Arc::new(DaemonState {
+        config: RwLock::new(core_config),
+        config_path: config.config_path,
+        masterdns_binary: config.masterdns_binary,
+        controller: Arc::clone(&controller),
+        allow_loopback_target: config.allow_loopback_target,
+        auth,
+    });
+
+    let app = Router::new()
+        .route("/auth", get(auth_handler))
+        .route("/", get(home_handler))
+        .route("/go", get(go_handler))
+        .route("/search", get(search_handler))
+        .route("/read", get(read_handler))
+        .route("/settings", get(settings_handler))
+        .route("/assets/{*path}", get(asset_handler))
+        .route("/api/status", get(status_handler))
+        .route(
+            "/api/config",
+            get(get_config_handler).post(post_config_handler),
+        )
+        .route("/api/tunnel/connect", post(connect_handler))
+        .route("/api/tunnel/disconnect", post(disconnect_handler))
+        .route("/api/events", get(events_handler))
+        .layer(middleware::from_fn_with_state(
+            Arc::clone(&state),
+            security_middleware,
+        ))
+        .with_state(state);
+
+    let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
+    let server_task = tokio::spawn(async move {
+        let _ = axum::serve(listener, app)
+            .with_graceful_shutdown(async move {
+                let _ = shutdown_rx.await;
+            })
+            .await;
+    });
+
+    Ok(DaemonHandle {
+        bound_addr,
+        bootstrap_token,
+        shutdown_tx: Some(shutdown_tx),
+        server_task,
+        controller,
+    })
+}
+
+fn load_or_default_config(path: &std::path::Path) -> Result<CoreConfig, DaemonError> {
+    match std::fs::metadata(path) {
+        Ok(_) => load_config(path).map_err(DaemonError::Core),
+        Err(err) if err.kind() == ErrorKind::NotFound => Ok(CoreConfig::default()),
+        Err(err) => Err(DaemonError::Core(CoreError::Io(err.to_string()))),
+    }
+}

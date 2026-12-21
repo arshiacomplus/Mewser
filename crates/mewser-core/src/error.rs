@@ -1,31 +1,24 @@
-use std::fmt;
+use mewser_proto::{ErrorCode, ProtoError};
+use thiserror::Error;
 
-#[derive(Debug, PartialEq, Eq, Clone)]
+#[derive(Debug, Error)]
 pub enum CoreError {
+    #[error("invalid URL: {0}")]
     InvalidUrl(String),
-    UnsupportedScheme(String),
+    #[error("SSRF blocked: {0}")]
     SsrfBlocked(String),
-    HostMissing,
-    TunnelFailed(String),
-    DirectFallbackForbidden,
-    Configuration(String),
+    #[error("configuration error: {0}")]
+    Config(String),
+    #[error("tunnel error: {0}")]
+    Tunnel(String),
+    #[error("gateway error ({status}): {message}")]
+    Gateway {
+        status: u16,
+        code: Option<ErrorCode>,
+        message: String,
+    },
+    #[error(transparent)]
+    Proto(#[from] ProtoError),
+    #[error("I/O error: {0}")]
+    Io(String),
 }
-
-impl fmt::Display for CoreError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::InvalidUrl(url) => write!(f, "Invalid URL format: {url}"),
-            Self::UnsupportedScheme(s) => write!(f, "Unsupported URL scheme: {s}"),
-            Self::SsrfBlocked(target) => write!(f, "Target blocked by SSRF defense: {target}"),
-            Self::HostMissing => write!(f, "URL host component missing"),
-            Self::TunnelFailed(reason) => write!(f, "Tunnel transmission failed: {reason}"),
-            Self::DirectFallbackForbidden => write!(
-                f,
-                "Tunnel-designated request failed; direct network fallback is forbidden"
-            ),
-            Self::Configuration(msg) => write!(f, "Configuration error: {msg}"),
-        }
-    }
-}
-
-impl std::error::Error for CoreError {}
