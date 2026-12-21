@@ -4,7 +4,10 @@ set -euo pipefail
 REPO_URL="https://github.com/arshiacomplus/Mewser.git"
 MEWSER_DIR="/opt/mewser"
 BIND_ADDR="127.0.0.1:4040"
+BIND_EXPLICIT=0
 MODE=""
+TUNNEL=""
+FIREWALL_HELPER="/usr/local/sbin/mewser-gateway-firewall.sh"
 
 usage() {
     cat <<'EOF'
@@ -12,8 +15,9 @@ Usage: install-gateway.sh [OPTIONS]
 
 Options:
   --mode <systemd|docker>  Installation mode (default: interactive prompt, defaults to systemd)
+  --tunnel <socks5|tcp>    MasterDNS tunnel mode (default: interactive prompt, defaults to socks5)
   --dir <path>             Repository directory (default: /opt/mewser)
-  --bind <addr>            Bind address for native systemd mode (default: 127.0.0.1:4040)
+  --bind <addr>            Override gateway bind address (e.g. 203.0.113.10:4040 or 127.0.0.1:4040)
   -h, --help               Show this help message
 EOF
 }
@@ -40,11 +44,48 @@ read_env_token() {
     printf '%s' "$raw"
 }
 
+detect_primary_ipv4() {
+    local ip=""
+    if command -v ip >/dev/null 2>&1; then
+        ip="$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="src") {print $(i+1); exit}}' || true)"
+    fi
+    if [[ -z "${ip}" ]] && command -v hostname >/dev/null 2>&1; then
+        ip="$(hostname -I 2>/dev/null | awk '{print $1}' || true)"
+    fi
+    printf '%s' "${ip}"
+}
+
+write_firewall_helper() {
+    local chain="$1"
+    local port="$2"
+    cat > "${FIREWALL_HELPER}" <<EOF
+#!/usr/bin/env bash
+set -euo pipefail
+if ! command -v iptables >/dev/null 2>&1; then
+    echo "WARNING: iptables not found; skipping firewall lock for port ${port}." >&2
+    exit 0
+fi
+if ! iptables -L "${chain}" >/dev/null 2>&1; then
+    exit 0
+fi
+iptables -C "${chain}" -i lo -p tcp --dport "${port}" -j ACCEPT 2>/dev/null \
+    || iptables -I "${chain}" 1 -i lo -p tcp --dport "${port}" -j ACCEPT
+iptables -C "${chain}" ! -i lo -p tcp --dport "${port}" -j DROP 2>/dev/null \
+    || iptables -I "${chain}" 2 ! -i lo -p tcp --dport "${port}" -j DROP
+EOF
+    chmod 0755 "${FIREWALL_HELPER}"
+}
+
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --mode)
             [[ $# -ge 2 ]] || die "--mode requires a value (systemd or docker)"
             MODE="$2"
+            shift 2
+            ;;
+        --tunnel)
+            [[ $# -ge 2 ]] || die "--tunnel requires a value (socks5 or tcp)"
+            TUNNEL="$2"
             shift 2
             ;;
         --dir)
@@ -55,6 +96,7 @@ while [[ $# -gt 0 ]]; do
         --bind)
             [[ $# -ge 2 ]] || die "--bind requires an address (e.g. 127.0.0.1:4040)"
             BIND_ADDR="$2"
+            BIND_EXPLICIT=1
             shift 2
             ;;
         -h|--help)
@@ -96,6 +138,52 @@ case "${MODE}" in
     systemd|docker) ;;
     *) die "Invalid --mode '${MODE}'. Expected 'systemd' or 'docker'." ;;
 esac
+
+if [[ -z "${TUNNEL}" ]]; then
+    if [[ "${BIND_EXPLICIT}" -eq 1 && ( "${BIND_ADDR}" == 127.0.0.1:* || "${BIND_ADDR}" == localhost:* ) ]]; then
+        TUNNEL="tcp"
+    elif [[ "${BIND_EXPLICIT}" -eq 0 && -r /dev/tty && -w /dev/tty ]]; then
+        printf '%s\n' \
+            "Select MasterDNS server tunnel mode:" \
+            "  [1] SOCKS5 (binds gateway to VPS IPv4, firewall-locked to loopback \`lo\` only) [default]" \
+            "  [2] Fixed-TCP (binds gateway to 127.0.0.1:4040, no firewall changes needed)" \
+            >/dev/tty
+        printf 'Enter choice [1]: ' >/dev/tty
+        TUNNEL_CHOICE=""
+        read -r TUNNEL_CHOICE </dev/tty || TUNNEL_CHOICE=""
+        case "${TUNNEL_CHOICE}" in
+            ""|1|socks5|SOCKS5) TUNNEL="socks5" ;;
+            2|tcp|TCP|fixed-tcp) TUNNEL="tcp" ;;
+            *) die "Invalid selection '${TUNNEL_CHOICE}'. Expected 1 (socks5) or 2 (tcp)." ;;
+        esac
+    else
+        echo "Defaulting tunnel mode to 'socks5'."
+        TUNNEL="socks5"
+    fi
+fi
+
+case "${TUNNEL}" in
+    socks5|tcp) ;;
+    *) die "Invalid --tunnel '${TUNNEL}'. Expected 'socks5' or 'tcp'." ;;
+esac
+
+if [[ "${TUNNEL}" == "socks5" && "${BIND_EXPLICIT}" -eq 0 ]]; then
+    PRIMARY_IP="$(detect_primary_ipv4)"
+    [[ -n "${PRIMARY_IP}" ]] || die "Could not auto-detect primary VPS IPv4. Re-run with --bind <SERVER_IP>:4040."
+    BIND_ADDR="${PRIMARY_IP}:4040"
+elif [[ "${TUNNEL}" == "tcp" && "${BIND_EXPLICIT}" -eq 0 ]]; then
+    BIND_ADDR="127.0.0.1:4040"
+fi
+
+BIND_PORT="${BIND_ADDR##*:}"
+[[ "${BIND_PORT}" =~ ^[0-9]+$ ]] && (( BIND_PORT >= 1 && BIND_PORT <= 65535 )) \
+    || die "Could not parse valid port from bind address '${BIND_ADDR}'."
+
+TUNNEL_LABEL="Fixed-TCP"
+if [[ "${TUNNEL}" == "socks5" ]]; then
+    TUNNEL_LABEL="SOCKS5"
+    require_cmd iptables
+fi
 
 require_cmd git
 require_cmd curl
@@ -188,7 +276,15 @@ if [[ "${MODE}" == "systemd" ]]; then
     chown root:mewser "${ENV_FILE}"
     chmod 0640 "${ENV_FILE}"
 
-    cat > /etc/systemd/system/mewser-gateway.service <<'EOF'
+    EXEC_START_PRE_LINE=""
+    if [[ "${TUNNEL}" == "socks5" ]]; then
+        echo "==> Configuring loopback-only iptables lock for port ${BIND_PORT}..."
+        write_firewall_helper "INPUT" "${BIND_PORT}"
+        "${FIREWALL_HELPER}"
+        EXEC_START_PRE_LINE="ExecStartPre=+${FIREWALL_HELPER}"
+    fi
+
+    cat > /etc/systemd/system/mewser-gateway.service <<EOF
 [Unit]
 Description=Mewser Gateway v2
 After=network-online.target
@@ -199,6 +295,7 @@ Type=simple
 User=mewser
 Group=mewser
 EnvironmentFile=/etc/mewser/gateway.env
+${EXEC_START_PRE_LINE}
 ExecStart=/usr/local/bin/mewser-gateway
 Restart=on-failure
 RestartSec=3
@@ -224,20 +321,24 @@ else
         fi
     fi
 
-    if [[ "${BIND_ADDR}" != "127.0.0.1:4040" ]]; then
-        echo "WARNING: docker-compose.yml binds host port 127.0.0.1:4040; ignoring --bind ${BIND_ADDR}." >&2
-        HEALTH_ADDR="127.0.0.1:4040"
-    fi
-
     COMPOSE_DIR="${MEWSER_DIR}/deploy/gateway"
     ENV_FILE="${COMPOSE_DIR}/.env"
     if AUTH_TOKEN="$(read_env_token "${ENV_FILE}")"; then
         echo "==> Preserving existing MEWSER_GATEWAY_AUTH_TOKEN from ${ENV_FILE}."
     else
         AUTH_TOKEN="$(openssl rand -hex 32)"
-        printf 'MEWSER_GATEWAY_AUTH_TOKEN=%s\n' "${AUTH_TOKEN}" > "${ENV_FILE}"
-        chmod 600 "${ENV_FILE}"
-        echo "==> Generated ${ENV_FILE} with mode 600."
+        echo "==> Generated new MEWSER_GATEWAY_AUTH_TOKEN."
+    fi
+    {
+        printf 'MEWSER_GATEWAY_AUTH_TOKEN=%s\n' "${AUTH_TOKEN}"
+        printf 'MEWSER_BIND_ADDR=%s\n' "${BIND_ADDR}"
+    } > "${ENV_FILE}"
+    chmod 600 "${ENV_FILE}"
+
+    if [[ "${TUNNEL}" == "socks5" ]]; then
+        echo "==> Configuring DOCKER-USER loopback-only iptables lock for port ${BIND_PORT}..."
+        write_firewall_helper "DOCKER-USER" "${BIND_PORT}"
+        "${FIREWALL_HELPER}"
     fi
 
     SEARXNG_CFG="${COMPOSE_DIR}/searxng/settings.yml"
@@ -272,9 +373,13 @@ cat <<EOF
 ====================================================================
   Mewser Gateway v2 is running
 ====================================================================
-  Mode:        ${MODE}
-  Listen Addr: http://${HEALTH_ADDR}
-  Auth Token:  ${AUTH_TOKEN}
+  Mode:             ${MODE}
+  Tunnel Mode:      ${TUNNEL_LABEL}
+  Gateway Endpoint: ${HEALTH_ADDR}
+  Auth Token:       ${AUTH_TOKEN}
+
+  Paste the Tunnel Mode, Gateway Endpoint, and Auth Token above
+  into Mewser's /settings page.
 EOF
 
 if [[ "${MODE}" == "systemd" ]]; then

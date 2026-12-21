@@ -57,7 +57,7 @@ Options (also configurable via environment variables):
 
 ### 2. Deploy `mewser-gateway` on a VPS
 
-Run the interactive installer (prompts for **native `systemd`** [default, no Docker] or **Docker Compose + SearXNG**; also supports `--mode systemd|docker`, `--dir`, and `--bind`):
+Run the interactive installer (prompts for **native `systemd`** [default, no Docker] or **Docker Compose + SearXNG**, and **SOCKS5** [default, VPS IPv4 locked to `lo`] vs **Fixed-TCP**; also supports `--mode systemd|docker`, `--tunnel socks5|tcp`, `--dir`, and `--bind`):
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/arshiacomplus/Mewser/main/scripts/install-gateway.sh | sudo bash

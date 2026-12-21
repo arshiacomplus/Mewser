@@ -5,7 +5,7 @@ services:
       dockerfile: deploy/gateway/Dockerfile
     restart: unless-stopped
     ports:
-      - "127.0.0.1:4040:4040"
+      - "${MEWSER_BIND_ADDR:-127.0.0.1:4040}:4040"
     environment:
       MEWSER_GATEWAY_BIND: "0.0.0.0:4040"
       MEWSER_GATEWAY_AUTH_TOKEN: "${MEWSER_GATEWAY_AUTH_TOKEN:?Set MEWSER_GATEWAY_AUTH_TOKEN in .env}"
