@@ -1,6 +1,8 @@
+use std::collections::HashSet;
+
 use mewser_proto::{ApiError, ErrorCode, SearchRequest, SearchResponse, SearchResultItem};
-use reqwest::header::USER_AGENT;
-use reqwest::Client;
+use reqwest::header::{CONTENT_TYPE, USER_AGENT};
+use reqwest::{Client, Response};
 use scraper::{Html, Selector};
 use serde::Deserialize;
 use url::Url;
@@ -10,6 +12,7 @@ use crate::extractor::collapse_ws;
 
 const MAX_SEARCH_BYTES: usize = 2 * 1024 * 1024;
 const DDG_HTML_URL: &str = "https://html.duckduckgo.com/html/";
+const DDG_POST_THRESHOLD: usize = 25;
 const SEARCH_USER_AGENT: &str = "MewserGateway/0.2";
 
 #[derive(Deserialize)]
@@ -105,21 +108,50 @@ async fn search_ddg_html(
     page: u8,
     limit: usize,
 ) -> Result<SearchResponse, ApiError> {
-    let mut url = Url::parse(DDG_HTML_URL).expect("valid DDG URL");
-    url.query_pairs_mut().append_pair("q", query);
+    let offset = usize::from(page.saturating_sub(1)).saturating_mul(limit);
+    let (bytes, batch_start) = if offset >= DDG_POST_THRESHOLD {
+        let dc = offset.saturating_add(1);
+        let form = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("q", query)
+            .append_pair("s", &offset.to_string())
+            .append_pair("dc", &dc.to_string())
+            .append_pair("v", "l")
+            .finish();
+        let url = Url::parse(DDG_HTML_URL).expect("valid DDG URL");
+        (post_form_capped(client, url, form).await?, offset)
+    } else {
+        let mut url = Url::parse(DDG_HTML_URL).expect("valid DDG URL");
+        url.query_pairs_mut().append_pair("q", query);
+        (get_capped(client, url).await?, 0)
+    };
 
-    let bytes = get_capped(client, url).await?;
     let html = String::from_utf8_lossy(&bytes);
-    let doc = Html::parse_document(&html);
+    let items = parse_ddg_results(&html);
+    let results = slice_ddg_page(items, offset, limit, batch_start);
 
+    Ok(SearchResponse {
+        query: query.to_string(),
+        page,
+        engine: "duckduckgo_html".into(),
+        results,
+    })
+}
+
+pub fn parse_ddg_results(html: &str) -> Vec<SearchResultItem> {
+    let doc = Html::parse_document(html);
     let result_sel = Selector::parse(".result").expect("valid selector");
     let link_sel = Selector::parse(".result__a").expect("valid selector");
     let snippet_sel = Selector::parse(".result__snippet").expect("valid selector");
 
+    let mut seen_urls = HashSet::new();
     let mut results = Vec::new();
     for card in doc.select(&result_sel) {
-        if results.len() >= limit {
-            break;
+        if card
+            .value()
+            .classes()
+            .any(|cls| cls == "result--ad" || cls == "result--no-result")
+        {
+            continue;
         }
         let Some(link) = card.select(&link_sel).next() else {
             continue;
@@ -130,6 +162,9 @@ async fn search_ddg_html(
         let Some(target_url) = decode_ddg_url(raw_href) else {
             continue;
         };
+        if !seen_urls.insert(target_url.clone()) {
+            continue;
+        }
         let title = collapse_ws(&link.text().collect::<String>());
         if title.is_empty() {
             continue;
@@ -148,23 +183,42 @@ async fn search_ddg_html(
             domain,
         });
     }
+    results
+}
 
-    Ok(SearchResponse {
-        query: query.to_string(),
-        page,
-        engine: "duckduckgo_html".into(),
-        results,
-    })
+pub fn slice_ddg_page(
+    items: Vec<SearchResultItem>,
+    offset: usize,
+    limit: usize,
+    batch_start: usize,
+) -> Vec<SearchResultItem> {
+    let skip = offset.saturating_sub(batch_start);
+    items.into_iter().skip(skip).take(limit).collect()
 }
 
 async fn get_capped(client: &Client, url: Url) -> Result<Vec<u8>, ApiError> {
-    let mut resp = client
+    let resp = client
         .get(url)
         .header(USER_AGENT, SEARCH_USER_AGENT)
         .send()
         .await
         .map_err(|e| search_failed(&format!("search request failed: {}", e.without_url())))?;
+    read_capped_response(resp).await
+}
 
+async fn post_form_capped(client: &Client, url: Url, body: String) -> Result<Vec<u8>, ApiError> {
+    let resp = client
+        .post(url)
+        .header(USER_AGENT, SEARCH_USER_AGENT)
+        .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .body(body)
+        .send()
+        .await
+        .map_err(|e| search_failed(&format!("search request failed: {}", e.without_url())))?;
+    read_capped_response(resp).await
+}
+
+async fn read_capped_response(mut resp: Response) -> Result<Vec<u8>, ApiError> {
     if !resp.status().is_success() {
         return Err(search_failed(&format!(
             "search backend returned HTTP {}",

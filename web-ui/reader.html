@@ -8,10 +8,10 @@
   <script defer src="/assets/app.js"></script>
 </head>
 <body>
-  <header class="topbar">
-    <div class="topbar-actions">
-      <a class="btn" href="/">Back</a>
-      <a class="brand" href="/">Mewser</a>
+  <header class="topbar topbar-reader">
+    <div class="topbar-nav">
+      <a class="brand" href="/" aria-label="Mewser Home">Mewser</a>
+      <a class="btn" href="/">&larr; Home</a>
     </div>
     <div class="topbar-actions">
       <button type="button" class="icon-btn" data-font-delta="-1" aria-label="Decrease font size">A-</button>
@@ -21,7 +21,7 @@
     </div>
   </header>
   <article class="reader-article">
-    <h1 class="reader-title">{{TITLE}}</h1>
+    <h1 class="reader-title" dir="auto">{{TITLE}}</h1>
     <div class="reader-meta">{{DOMAIN}} &middot; {{SOURCE_URL}}</div>
     {{DESCRIPTION_HTML}}
     {{TOC_HTML}}

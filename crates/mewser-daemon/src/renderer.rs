@@ -47,6 +47,8 @@ pub fn reader_href(raw_url: &str) -> String {
     }
 }
 
+const DEFAULT_SEARCH_LIMIT: usize = 10;
+
 pub fn render_search_results(resp: &SearchResponse, query: &str) -> String {
     let template = get_asset_text("search.html")
         .unwrap_or_else(|| "<!doctype html><html><body>{{RESULTS_HTML}}</body></html>".into());
@@ -59,7 +61,7 @@ pub fn render_search_results(resp: &SearchResponse, query: &str) -> String {
             let href = reader_href(&item.url);
             let _ = write!(
                 results_html,
-                r#"<article class="result-card"><div class="result-domain">{}</div><a class="result-title" href="{}">{}</a><p class="result-snippet">{}</p></article>"#,
+                r#"<article class="result-card"><div class="result-domain">{}</div><a class="result-title" dir="auto" href="{}">{}</a><p class="result-snippet" dir="auto">{}</p></article>"#,
                 escape_html(&item.domain),
                 escape_html(&href),
                 escape_html(&item.title),
@@ -74,14 +76,29 @@ pub fn render_search_results(resp: &SearchResponse, query: &str) -> String {
         let prev = resp.page - 1;
         let _ = write!(
             pagination_html,
-            r#"<a class="btn" href="/search?q={q_enc}&amp;page={prev}">Previous</a>"#
+            r#"<a class="btn page-btn" href="/search?q={q_enc}&amp;page={prev}">&larr; Previous</a>"#
+        );
+    } else {
+        pagination_html.push_str(
+            r#"<span class="btn page-btn is-disabled" aria-disabled="true">&larr; Previous</span>"#,
         );
     }
-    if !resp.results.is_empty() {
+
+    let _ = write!(
+        pagination_html,
+        r#"<span class="page-pill">Page {}</span>"#,
+        resp.page
+    );
+
+    if resp.results.len() >= DEFAULT_SEARCH_LIMIT {
         let next = resp.page.saturating_add(1);
         let _ = write!(
             pagination_html,
-            r#"<a class="btn" href="/search?q={q_enc}&amp;page={next}">Next</a>"#
+            r#"<a class="btn page-btn" href="/search?q={q_enc}&amp;page={next}">Next &rarr;</a>"#
+        );
+    } else {
+        pagination_html.push_str(
+            r#"<span class="btn page-btn is-disabled" aria-disabled="true">Next &rarr;</span>"#,
         );
     }
 
@@ -114,7 +131,10 @@ pub fn render_reader_page(page: &ExtractedPage) -> String {
 
     let description_html = match &page.description {
         Some(desc) if !desc.trim().is_empty() => {
-            format!(r#"<p class="reader-desc">{}</p>"#, escape_html(desc))
+            format!(
+                r#"<p class="reader-desc" dir="auto">{}</p>"#,
+                escape_html(desc)
+            )
         }
         _ => String::new(),
     };
@@ -127,7 +147,7 @@ pub fn render_reader_page(page: &ExtractedPage) -> String {
             let level = h.level.clamp(1, 6);
             let _ = write!(
                 s,
-                r##"<li class="toc-lvl-{level}"><a href="#h-{idx}">{}</a></li>"##,
+                r##"<li class="toc-lvl-{level}" dir="auto"><a href="#h-{idx}">{}</a></li>"##,
                 escape_html(&h.text)
             );
         }
@@ -143,32 +163,32 @@ pub fn render_reader_page(page: &ExtractedPage) -> String {
                 let lvl = (*level).clamp(1, 6);
                 let _ = write!(
                     content_html,
-                    r#"<h{lvl} id="h-{heading_idx}">{}</h{lvl}>"#,
+                    r#"<h{lvl} id="h-{heading_idx}" dir="auto">{}</h{lvl}>"#,
                     escape_html(text)
                 );
                 heading_idx += 1;
             }
             ContentBlock::Paragraph { text } => {
-                let _ = write!(content_html, "<p>{}</p>", escape_html(text));
+                let _ = write!(content_html, r#"<p dir="auto">{}</p>"#, escape_html(text));
             }
             ContentBlock::List { items } => {
                 content_html.push_str("<ul>");
                 for item in items {
-                    let _ = write!(content_html, "<li>{}</li>", escape_html(item));
+                    let _ = write!(content_html, r#"<li dir="auto">{}</li>"#, escape_html(item));
                 }
                 content_html.push_str("</ul>");
             }
             ContentBlock::Quote { text } => {
                 let _ = write!(
                     content_html,
-                    "<blockquote>{}</blockquote>",
+                    r#"<blockquote dir="auto">{}</blockquote>"#,
                     escape_html(text)
                 );
             }
             ContentBlock::CodeBlock { text } => {
                 let _ = write!(
                     content_html,
-                    "<pre><code>{}</code></pre>",
+                    r#"<pre dir="ltr"><code>{}</code></pre>"#,
                     escape_html(text)
                 );
             }
@@ -176,7 +196,7 @@ pub fn render_reader_page(page: &ExtractedPage) -> String {
                 let label = alt.as_deref().filter(|a| !a.is_empty()).unwrap_or("Image");
                 let _ = write!(
                     content_html,
-                    r#"<figure class="img-placeholder">[Image: {}] <span>({})</span></figure>"#,
+                    r#"<figure class="img-placeholder" dir="auto">[Image: {}] <span>({})</span></figure>"#,
                     escape_html(label),
                     escape_html(src)
                 );
@@ -195,7 +215,7 @@ pub fn render_reader_page(page: &ExtractedPage) -> String {
             }
             let _ = write!(
                 s,
-                r#"<li><a href="{}">{}</a></li>"#,
+                r#"<li dir="auto"><a href="{}">{}</a></li>"#,
                 escape_html(&href),
                 escape_html(&link.text)
             );

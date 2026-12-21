@@ -8,10 +8,10 @@
   <script defer src="/assets/app.js"></script>
 </head>
 <body>
-  <header class="topbar">
-    <a class="brand" href="/">Mewser</a>
+  <header class="topbar topbar-search">
+    <a class="brand" href="/" aria-label="Mewser Home">Mewser</a>
     <form class="omnibox omnibox-compact" action="/go" method="get" role="search">
-      <input type="search" name="q" value="{{QUERY}}" placeholder="Search or URL..." required>
+      <input type="search" name="q" dir="auto" value="{{QUERY}}" placeholder="Search or URL..." required>
       <button type="submit" class="btn btn-primary">Go</button>
     </form>
     <div class="topbar-actions">
