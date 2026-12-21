@@ -49,7 +49,15 @@ Options (also configurable via environment variables):
 - `--masterdns-bin <path>` (`MEWSER_MASTERDNS_BIN`)
 - `--no-browser` (skip launching the default browser)
 
-### 2. Deploy `mewser-gateway` on a VPS (Docker Compose)
+### 2. Deploy `mewser-gateway` on a VPS
+
+Run the interactive installer (prompts for **native `systemd`** [default, no Docker] or **Docker Compose + SearXNG**; also supports `--mode systemd|docker`, `--dir`, and `--bind`):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/arshiacomplus/Mewser/main/scripts/install-gateway.sh | sudo bash
+```
+
+Or deploy manually with Docker Compose:
 
 ```bash
 cd deploy/gateway
