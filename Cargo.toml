@@ -19,6 +19,9 @@ mewser-proto = { path = "crates/mewser-proto" }
 mewser-core = { path = "crates/mewser-core" }
 mewser-daemon = { path = "crates/mewser-daemon" }
 axum = "0.8"
+clap = { version = "4", features = ["derive", "env"] }
+directories = "6"
+open = "5"
 rand = "0.10"
 reqwest = { version = "0.12", default-features = false, features = ["socks", "rustls-tls"] }
 rust-embed = "8"
