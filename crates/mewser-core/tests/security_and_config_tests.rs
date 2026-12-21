@@ -127,6 +127,7 @@ fn debug_impls_redact_secrets() {
         name: "Primary".into(),
         domain: "t.example.org".into(),
         resolvers: vec!["1.1.1.1:53".into()],
+        encryption_method: 1,
         encryption_key: "enc-key-secret-xyz".into(),
         transport: TunnelTransport::Socks5 {
             proxy_addr: "127.0.0.1:1080".parse::<SocketAddr>().expect("addr"),
@@ -169,6 +170,7 @@ fn config_saves_atomically_and_round_trips() {
             name: "Local".into(),
             domain: "t.example.org".into(),
             resolvers: vec!["9.9.9.9:53".into()],
+            encryption_method: 1,
             encryption_key: "enc-secret".into(),
             transport: TunnelTransport::FixedTcp {
                 endpoint: "127.0.0.1:9000".parse().expect("addr"),

@@ -10,7 +10,9 @@ use tokio::sync::{broadcast, watch, Mutex};
 use tokio::task::JoinHandle;
 use tokio::time::{sleep, Instant};
 
+use crate::config::{MasterDnsProfile, TunnelTransport};
 use crate::error::CoreError;
+use crate::masterdns_config::{profile_listen_endpoint, write_client_config_dir, TempConfigDir};
 use crate::security::redact_secrets;
 
 const LOG_CHANNEL_CAPACITY: usize = 256;
@@ -49,6 +51,7 @@ impl std::fmt::Debug for MasterDnsLaunchSpec {
 struct ChildHandle {
     child: Child,
     log_tasks: Vec<JoinHandle<()>>,
+    _temp_config: Option<TempConfigDir>,
 }
 
 pub struct MasterDnsController {
@@ -86,7 +89,56 @@ impl MasterDnsController {
         self.logs_tx.subscribe()
     }
 
+    pub async fn start_profile(
+        &self,
+        binary_path: PathBuf,
+        profile: &MasterDnsProfile,
+        ready_timeout: Duration,
+        extra_secrets: &[String],
+    ) -> Result<SocketAddr, CoreError> {
+        let temp_config = write_client_config_dir(profile)?;
+        let listen_endpoint = profile_listen_endpoint(profile);
+
+        let mut args = vec![
+            "-config".to_string(),
+            temp_config.config_path.to_string_lossy().into_owned(),
+            "-resolvers".to_string(),
+            temp_config.resolvers_path.to_string_lossy().into_owned(),
+        ];
+        args.extend(profile.extra_args.iter().cloned());
+
+        let mut secrets_to_redact = extra_secrets.to_vec();
+        if !profile.encryption_key.is_empty() {
+            secrets_to_redact.push(profile.encryption_key.clone());
+        }
+        if let TunnelTransport::Socks5 {
+            auth: Some(auth), ..
+        } = &profile.transport
+        {
+            if !auth.password.is_empty() {
+                secrets_to_redact.push(auth.password.clone());
+            }
+        }
+
+        let spec = MasterDnsLaunchSpec {
+            binary_path,
+            args,
+            listen_endpoint,
+            ready_timeout,
+            secrets_to_redact,
+        };
+        self.start_inner(spec, Some(temp_config)).await
+    }
+
     pub async fn start(&self, spec: MasterDnsLaunchSpec) -> Result<SocketAddr, CoreError> {
+        self.start_inner(spec, None).await
+    }
+
+    async fn start_inner(
+        &self,
+        spec: MasterDnsLaunchSpec,
+        temp_config: Option<TempConfigDir>,
+    ) -> Result<SocketAddr, CoreError> {
         let mut guard = self.child.lock().await;
         if let Some(existing) = guard.as_mut() {
             if matches!(existing.child.try_wait(), Ok(None)) {
@@ -135,7 +187,11 @@ impl MasterDnsController {
 
         match wait_until_ready(&mut child, spec.listen_endpoint, spec.ready_timeout).await {
             Ok(()) => {
-                *guard = Some(ChildHandle { child, log_tasks });
+                *guard = Some(ChildHandle {
+                    child,
+                    log_tasks,
+                    _temp_config: temp_config,
+                });
                 self.set_state(TunnelState::Connected {
                     endpoint: spec.listen_endpoint,
                 });
@@ -144,6 +200,7 @@ impl MasterDnsController {
             Err(msg) => {
                 let _ = child.kill().await;
                 cleanup_log_tasks(log_tasks).await;
+                drop(temp_config);
                 let redacted = redact_secrets(&msg, &spec.secrets_to_redact);
                 self.set_state(TunnelState::Failed(redacted.clone()));
                 Err(CoreError::Tunnel(redacted))

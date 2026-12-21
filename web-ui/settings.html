@@ -53,6 +53,17 @@
         </div>
         <div class="field-grid">
           <div class="field">
+            <label for="profile-enc-method">Encryption Method</label>
+            <select id="profile-enc-method">
+              <option value="0">0 - None</option>
+              <option value="1" selected>1 - XOR</option>
+              <option value="2">2 - ChaCha20</option>
+              <option value="3">3 - AES-128-GCM</option>
+              <option value="4">4 - AES-192-GCM</option>
+              <option value="5">5 - AES-256-GCM</option>
+            </select>
+          </div>
+          <div class="field">
             <label for="profile-key">Encryption Key</label>
             <input id="profile-key" type="password" autocomplete="off" placeholder="Leave masked to keep existing">
           </div>

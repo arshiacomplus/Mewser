@@ -1,7 +1,10 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use mewser_core::{CoreError, MasterDnsController, MasterDnsLaunchSpec, TunnelState};
+use mewser_core::{
+    write_client_config_dir, CoreError, MasterDnsController, MasterDnsLaunchSpec, MasterDnsProfile,
+    Socks5Auth, TunnelState, TunnelTransport,
+};
 use tokio::net::TcpListener;
 
 async fn unused_loopback_addr() -> std::net::SocketAddr {
@@ -87,4 +90,141 @@ async fn fails_when_process_exits_before_ready() {
         .unwrap_err();
     assert!(matches!(err, CoreError::Tunnel(_)));
     assert!(matches!(controller.current_state(), TunnelState::Failed(_)));
+}
+
+#[test]
+fn profile_encryption_method_defaults_for_legacy_configs() {
+    let json = r#"{
+        "id": "legacy",
+        "name": "Legacy",
+        "domain": "t.example.org",
+        "resolvers": ["1.1.1.1:53"],
+        "encryption_key": "secret",
+        "transport": { "type": "fixed_tcp", "endpoint": "127.0.0.1:4040" }
+    }"#;
+    let profile: MasterDnsProfile = serde_json::from_str(json).expect("deserialize legacy");
+    assert_eq!(profile.encryption_method, 1);
+}
+
+#[test]
+fn generates_private_client_config_dir_and_cleans_up_on_drop() {
+    let profile = MasterDnsProfile {
+        id: "p1".into(),
+        name: "Socks".into(),
+        domain: "v.example.org".into(),
+        resolvers: vec!["1.1.1.1:53".into(), "8.8.8.8".into()],
+        encryption_method: 5,
+        encryption_key: "key\"with\\chars".into(),
+        transport: TunnelTransport::Socks5 {
+            proxy_addr: "127.0.0.1:18000".parse().expect("addr"),
+            auth: Some(Socks5Auth {
+                username: "u1".into(),
+                password: "pw".into(),
+            }),
+            gateway_endpoint: "127.0.0.1:4040".into(),
+        },
+        extra_args: vec![],
+    };
+
+    let temp = write_client_config_dir(&profile).expect("write config dir");
+    let dir_path = temp.dir().to_path_buf();
+    assert!(dir_path.exists());
+
+    let toml = std::fs::read_to_string(&temp.config_path).expect("read toml");
+    assert!(toml.contains(r#"DOMAINS = ["v.example.org"]"#));
+    assert!(toml.contains("DATA_ENCRYPTION_METHOD = 5"));
+    assert!(toml.contains(r#"ENCRYPTION_KEY = "key\"with\\chars""#));
+    assert!(toml.contains(r#"PROTOCOL_TYPE = "SOCKS5""#));
+    assert!(toml.contains(r#"LISTEN_IP = "127.0.0.1""#));
+    assert!(toml.contains("LISTEN_PORT = 18000"));
+    assert!(toml.contains("SOCKS5_AUTH = true"));
+    assert!(toml.contains("INTERACTIVE_STATS_ENABLED = false"));
+    assert!(toml.contains("AUTO_SAVE_RANKED_RESOLVERS = false"));
+
+    let resolvers = std::fs::read_to_string(&temp.resolvers_path).expect("read resolvers");
+    assert_eq!(resolvers, "1.1.1.1:53\n8.8.8.8\n");
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let dir_mode = std::fs::metadata(&dir_path)
+            .expect("dir meta")
+            .permissions()
+            .mode()
+            & 0o777;
+        let cfg_mode = std::fs::metadata(&temp.config_path)
+            .expect("cfg meta")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(dir_mode, 0o700);
+        assert_eq!(cfg_mode, 0o600);
+    }
+
+    drop(temp);
+    assert!(
+        !dir_path.exists(),
+        "temp config dir should be removed on drop"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn start_profile_passes_config_and_cleans_up_on_stop() {
+    let controller = MasterDnsController::new();
+    let mut logs = controller.subscribe_logs();
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+
+    let profile = MasterDnsProfile {
+        id: "p1".into(),
+        name: "Fixed".into(),
+        domain: "v.example.org".into(),
+        resolvers: vec!["8.8.8.8:53".into()],
+        encryption_method: 2,
+        encryption_key: "super-secret-profile-key".into(),
+        transport: TunnelTransport::FixedTcp { endpoint: addr },
+        extra_args: vec![],
+    };
+
+    let script_dir = std::env::temp_dir().join(format!("mewser-sh-{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&script_dir);
+    let script = script_dir.join("fake-mdns.sh");
+    std::fs::write(
+        &script,
+        "#!/bin/sh\necho \"CFG=$2 RES=$4 KEY=super-secret-profile-key\"\nsleep 30\n",
+    )
+    .expect("write script");
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
+            .expect("chmod script");
+    }
+
+    let endpoint = controller
+        .start_profile(script, &profile, Duration::from_secs(2), &[])
+        .await
+        .expect("start_profile");
+    assert_eq!(endpoint, addr);
+
+    let line = tokio::time::timeout(Duration::from_secs(2), logs.recv())
+        .await
+        .expect("log timeout")
+        .expect("log line");
+    assert!(!line.contains("super-secret-profile-key"), "leaked: {line}");
+    let cfg_path = line
+        .split_whitespace()
+        .find_map(|p| p.strip_prefix("CFG="))
+        .expect("CFG= in log");
+    let cfg_dir = PathBuf::from(cfg_path)
+        .parent()
+        .expect("cfg parent")
+        .to_path_buf();
+    assert!(cfg_dir.exists());
+
+    controller.stop().await.expect("stop");
+    assert!(!cfg_dir.exists(), "temp dir should be removed on stop");
+
+    drop(listener);
+    let _ = std::fs::remove_dir_all(&script_dir);
 }

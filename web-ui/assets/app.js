@@ -150,6 +150,9 @@
       document.getElementById("profile-name").value = profile.name || "Default";
       document.getElementById("profile-domain").value = profile.domain || "";
       document.getElementById("profile-resolvers").value = (profile.resolvers || []).join(", ");
+      document.getElementById("profile-enc-method").value = String(
+        profile.encryption_method !== undefined ? profile.encryption_method : 1
+      );
       document.getElementById("profile-key").value = profile.encryption_key || "";
       document.getElementById("profile-args").value = (profile.extra_args || []).join(" ");
 
@@ -204,6 +207,7 @@
             name: document.getElementById("profile-name").value.trim() || "Default",
             domain: document.getElementById("profile-domain").value.trim(),
             resolvers,
+            encryption_method: parseInt(document.getElementById("profile-enc-method").value, 10) || 0,
             encryption_key: document.getElementById("profile-key").value,
             transport,
             extra_args: extraArgs,

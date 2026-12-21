@@ -107,6 +107,7 @@ fn seed_config(path: &std::path::Path, gw_addr: SocketAddr) {
             name: "Local".into(),
             domain: "t.example.org".into(),
             resolvers: vec!["1.1.1.1:53".into()],
+            encryption_method: 1,
             encryption_key: ENC_KEY.into(),
             transport: TunnelTransport::FixedTcp { endpoint: gw_addr },
             extra_args: vec![],

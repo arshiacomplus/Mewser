@@ -24,7 +24,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let handle = start_daemon(DaemonConfig {
         bind_addr: args.bind,
         config_path,
-        masterdns_binary: args.masterdns_bin,
+        masterdns_binary: args.resolved_masterdns_binary(),
         allow_loopback_target: false,
     })
     .await?;

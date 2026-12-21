@@ -20,6 +20,10 @@ const fn default_max_response_bytes() -> usize {
     mewser_proto::DEFAULT_MAX_DECOMPRESSED_BYTES
 }
 
+const fn default_encryption_method() -> u8 {
+    1
+}
+
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Socks5Auth {
     pub username: String,
@@ -55,6 +59,8 @@ pub struct MasterDnsProfile {
     pub name: String,
     pub domain: String,
     pub resolvers: Vec<String>,
+    #[serde(default = "default_encryption_method")]
+    pub encryption_method: u8,
     pub encryption_key: String,
     pub transport: TunnelTransport,
     #[serde(default)]
@@ -68,6 +74,7 @@ impl fmt::Debug for MasterDnsProfile {
             .field("name", &self.name)
             .field("domain", &self.domain)
             .field("resolvers", &self.resolvers)
+            .field("encryption_method", &self.encryption_method)
             .field("encryption_key", &"[REDACTED]")
             .field("transport", &self.transport)
             .field("extra_args", &self.extra_args)

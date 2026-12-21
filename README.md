@@ -38,8 +38,14 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for details and [AGENTS.md](AGENTS.md) fo
 
 ### 1. Desktop Runner
 
+Install the `MasterDnsVPN` Go client binary once (auto-detected by `mewser`):
+
 ```bash
-cargo run --release -p mewser-runner -- --masterdns-bin /path/to/masterdns
+./scripts/fetch-masterdns.sh
+```
+
+```bash
+cargo run --release -p mewser-runner
 ```
 
 Options (also configurable via environment variables):

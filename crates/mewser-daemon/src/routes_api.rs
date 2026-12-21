@@ -6,8 +6,7 @@ use axum::extract::State;
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::Json;
 use mewser_core::{
-    save_config, CoreConfig, MasterDnsLaunchSpec, MasterDnsProfile, Socks5Auth, TunnelState,
-    TunnelTransport,
+    save_config, CoreConfig, MasterDnsProfile, Socks5Auth, TunnelState, TunnelTransport,
 };
 use serde::{Deserialize, Serialize};
 use tokio_stream::wrappers::{BroadcastStream, WatchStream};
@@ -79,48 +78,17 @@ pub async fn connect_handler(
         ));
     };
     let (cfg, profile) = state.active_profile().await?;
-    let listen_endpoint = match &profile.transport {
-        TunnelTransport::FixedTcp { endpoint } => *endpoint,
-        TunnelTransport::Socks5 { proxy_addr, .. } => *proxy_addr,
-    };
-
-    let mut args = vec!["--domain".into(), profile.domain.clone()];
-    for resolver in &profile.resolvers {
-        args.push("--resolver".into());
-        args.push(resolver.clone());
-    }
-    if !profile.encryption_key.is_empty() {
-        args.push("--key".into());
-        args.push(profile.encryption_key.clone());
-    }
-    args.extend(profile.extra_args.clone());
-
-    let mut secrets_to_redact = Vec::new();
-    if !profile.encryption_key.is_empty() {
-        secrets_to_redact.push(profile.encryption_key.clone());
-    }
-    if let TunnelTransport::Socks5 {
-        auth: Some(auth), ..
-    } = &profile.transport
-    {
-        if !auth.password.is_empty() {
-            secrets_to_redact.push(auth.password.clone());
-        }
-    }
+    let mut extra_secrets = Vec::new();
     if let Some(tok) = &cfg.gateway_auth_token {
         if !tok.is_empty() {
-            secrets_to_redact.push(tok.clone());
+            extra_secrets.push(tok.clone());
         }
     }
 
-    let spec = MasterDnsLaunchSpec {
-        binary_path,
-        args,
-        listen_endpoint,
-        ready_timeout: DEFAULT_READY_TIMEOUT,
-        secrets_to_redact,
-    };
-    state.controller.start(spec).await?;
+    state
+        .controller
+        .start_profile(binary_path, &profile, DEFAULT_READY_TIMEOUT, &extra_secrets)
+        .await?;
 
     Ok(Json(StatusResponse {
         tunnel_state: state.controller.current_state(),
