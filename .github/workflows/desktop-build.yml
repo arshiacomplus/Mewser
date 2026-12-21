@@ -1,0 +1,123 @@
+name: Desktop Build
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - Cargo.toml
+      - Cargo.lock
+      - crates/mewser-proto/**
+      - crates/mewser-core/**
+      - crates/mewser-daemon/**
+      - crates/mewser-runner/**
+      - web-ui/**
+      - scripts/fetch-masterdns.sh
+      - .github/workflows/desktop-build.yml
+    tags:
+      - 'v*'
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-desktop:
+    name: Build Desktop (${{ matrix.id }})
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - id: linux-x86_64
+            os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            archive_ext: tar.gz
+            runner_bin: mewser
+            client_bin: masterdns-client
+          - id: windows-x86_64
+            os: windows-latest
+            target: x86_64-pc-windows-msvc
+            archive_ext: zip
+            runner_bin: mewser.exe
+            client_bin: masterdns-client.exe
+          - id: macos-arm64
+            os: macos-latest
+            target: aarch64-apple-darwin
+            archive_ext: tar.gz
+            runner_bin: mewser
+            client_bin: masterdns-client
+          - id: macos-x86_64
+            os: macos-latest
+            target: x86_64-apple-darwin
+            archive_ext: tar.gz
+            runner_bin: mewser
+            client_bin: masterdns-client
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust Toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Rust Dependency Cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.id }}
+
+      - name: Build mewser-runner (Release)
+        shell: bash
+        run: cargo build --release --locked --target "${{ matrix.target }}" -p mewser-runner
+
+      - name: Fetch MasterDnsVPN Client Binary
+        shell: bash
+        run: |
+          mkdir -p "dist/mewser-${{ matrix.id }}"
+          ./scripts/fetch-masterdns.sh \
+            --target "${{ matrix.target }}" \
+            --out "dist/mewser-${{ matrix.id }}/${{ matrix.client_bin }}"
+
+      - name: Stage Bundle
+        shell: bash
+        run: |
+          STAGE="dist/mewser-${{ matrix.id }}"
+          cp "target/${{ matrix.target }}/release/${{ matrix.runner_bin }}" "${STAGE}/${{ matrix.runner_bin }}"
+          cp README.md "${STAGE}/README.md"
+          if [ -f LICENSE ]; then
+            cp LICENSE "${STAGE}/LICENSE"
+          fi
+          if [ "${{ matrix.archive_ext }}" != "zip" ]; then
+            chmod +x "${STAGE}/${{ matrix.runner_bin }}" "${STAGE}/${{ matrix.client_bin }}"
+          fi
+          ls -lh "${STAGE}"
+
+      - name: Package tar.gz (Unix)
+        if: matrix.archive_ext == 'tar.gz'
+        shell: bash
+        run: |
+          tar -czf "dist/mewser-${{ matrix.id }}.tar.gz" -C dist "mewser-${{ matrix.id }}"
+          ls -lh "dist/mewser-${{ matrix.id }}.tar.gz"
+
+      - name: Package zip (Windows)
+        if: matrix.archive_ext == 'zip'
+        shell: pwsh
+        run: |
+          Compress-Archive -Path "dist/mewser-${{ matrix.id }}" -DestinationPath "dist/mewser-${{ matrix.id }}.zip" -Force
+          Get-Item "dist/mewser-${{ matrix.id }}.zip"
+
+      - name: Upload Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: mewser-${{ matrix.id }}
+          path: dist/mewser-${{ matrix.id }}.${{ matrix.archive_ext }}
+
+      - name: Attach Archive to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/mewser-${{ matrix.id }}.${{ matrix.archive_ext }}

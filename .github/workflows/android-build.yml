@@ -1,0 +1,105 @@
+name: Android Build
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - crates/mewser-proto/**
+      - crates/mewser-core/**
+      - crates/mewser-daemon/**
+      - crates/mewser-android-ffi/**
+      - web-ui/**
+      - android/**
+      - scripts/build-android-jni.sh
+      - scripts/fetch-masterdns.sh
+      - .github/workflows/android-build.yml
+    tags:
+      - 'v*'
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-android:
+    name: Build Android APK (arm64-v8a)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Rust Toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - name: Rust Dependency Cache
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install cargo-ndk
+        uses: taiki-e/install-action@cargo-ndk
+
+      - name: Resolve Android NDK Path
+        run: |
+          NDK_PATH="${ANDROID_NDK_LATEST_HOME:-}"
+          if [ -z "${NDK_PATH}" ] && [ -n "${ANDROID_HOME:-}" ] && [ -d "${ANDROID_HOME}/ndk" ]; then
+            NDK_PATH="$(find "${ANDROID_HOME}/ndk" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n1)"
+          fi
+          if [ -z "${NDK_PATH}" ] || [ ! -d "${NDK_PATH}" ]; then
+            echo "::error::Could not locate Android NDK on runner."
+            exit 1
+          fi
+          echo "ANDROID_NDK_HOME=${NDK_PATH}" >> "${GITHUB_ENV}"
+          echo "Using ANDROID_NDK_HOME=${NDK_PATH}"
+
+      - name: Fetch MasterDnsVPN Client (Termux ARM64)
+        run: ./scripts/fetch-masterdns.sh --android
+
+      - name: Build Android JNI Library
+        run: ./scripts/build-android-jni.sh
+
+      - name: Verify Bundled Native Libraries
+        run: |
+          for lib in libmasterdns.so libmewser_android.so; do
+            path="android/app/src/main/jniLibs/arm64-v8a/${lib}"
+            if [ ! -s "${path}" ]; then
+              echo "::error::Missing or empty native library: ${path}"
+              exit 1
+            fi
+            ls -lh "${path}"
+          done
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Build Debug APK
+        run: gradle -p android assembleDebug --no-daemon
+
+      - name: Stage APK Artifact
+        run: |
+          mkdir -p dist
+          cp android/app/build/outputs/apk/debug/app-debug.apk dist/mewser-android-arm64-debug.apk
+          ls -lh dist/mewser-android-arm64-debug.apk
+
+      - name: Upload APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: mewser-android-arm64-debug
+          path: dist/mewser-android-arm64-debug.apk
+
+      - name: Attach APK to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/mewser-android-arm64-debug.apk

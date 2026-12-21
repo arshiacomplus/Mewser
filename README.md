@@ -38,7 +38,9 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for details and [AGENTS.md](AGENTS.md) fo
 
 ### 1. Desktop Runner
 
-Install the `MasterDnsVPN` Go client binary once (auto-detected by `mewser`):
+Prebuilt portable desktop bundles (including `masterdns-client` side-by-side) for Linux (`x86_64`), Windows (`x86_64`), and macOS (`arm64` / `x86_64`) are built via GitHub Actions (downloadable from the **Actions** tab or attached to **Releases** on `v*` tags).
+
+To run from source, install the `MasterDnsVPN` Go client binary once (auto-detected by `mewser`):
 
 ```bash
 ./scripts/fetch-masterdns.sh
@@ -78,7 +80,9 @@ docker compose up -d --build
 
 ### 3. Build Android JNI & APK
 
-Requires `cargo-ndk`, the Android NDK, and `arm64-v8a` Rust target (`rustup target add aarch64-linux-android`):
+Prebuilt `arm64-v8a` debug APKs are built automatically via GitHub Actions (downloadable from the **Actions** tab or attached to **Releases** on `v*` tags).
+
+To build locally, you need `cargo-ndk`, the Android NDK, and the `arm64-v8a` Rust target (`rustup target add aarch64-linux-android`):
 
 ```bash
 ./scripts/build-android-jni.sh
