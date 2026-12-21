@@ -129,10 +129,16 @@ class MainActivity : Activity() {
     }
 
     private fun onStartOrOpenClicked() {
-        val currentUrl = MewserService.lastAuthUrl
-        if (MewserService.isRunning && !currentUrl.isNullOrBlank()) {
-            launchBrowser(currentUrl)
-            return
+        if (MewserService.isRunning) {
+            val freshUrl = try {
+                NativeBridge.mintAuthUrl()
+            } catch (_: Throwable) {
+                null
+            } ?: MewserService.lastAuthUrl
+            if (!freshUrl.isNullOrBlank()) {
+                launchBrowser(freshUrl)
+                return
+            }
         }
         pendingOpen = true
         statusText.text = "Starting local daemon..."

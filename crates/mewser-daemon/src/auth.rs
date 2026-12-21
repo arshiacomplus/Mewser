@@ -1,5 +1,4 @@
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use axum::extract::{Query, Request, State};
 use axum::http::header::{COOKIE, HOST, LOCATION, ORIGIN, SET_COOKIE};
@@ -16,8 +15,7 @@ use crate::state::DaemonState;
 pub const SESSION_COOKIE_NAME: &str = "mewser_session";
 
 pub struct AuthState {
-    bootstrap_token: String,
-    bootstrap_used: AtomicBool,
+    bootstrap_token: Mutex<Option<String>>,
     session_token: String,
     allowed_port: u16,
 }
@@ -25,15 +23,22 @@ pub struct AuthState {
 impl AuthState {
     pub fn new(allowed_port: u16) -> Self {
         Self {
-            bootstrap_token: generate_token(),
-            bootstrap_used: AtomicBool::new(false),
+            bootstrap_token: Mutex::new(Some(generate_token())),
             session_token: generate_token(),
             allowed_port,
         }
     }
 
-    pub fn bootstrap_token(&self) -> &str {
-        &self.bootstrap_token
+    pub fn bootstrap_token(&self) -> Option<String> {
+        self.bootstrap_token.lock().ok().and_then(|g| g.clone())
+    }
+
+    pub fn mint_bootstrap_token(&self) -> String {
+        let token = generate_token();
+        if let Ok(mut guard) = self.bootstrap_token.lock() {
+            *guard = Some(token.clone());
+        }
+        token
     }
 
     pub fn is_allowed_host(&self, headers: &HeaderMap) -> bool {
@@ -74,12 +79,17 @@ impl AuthState {
     }
 
     fn consume_bootstrap_token(&self, candidate: &str) -> bool {
-        if !ct_eq(candidate.as_bytes(), self.bootstrap_token.as_bytes()) {
+        let Ok(mut guard) = self.bootstrap_token.lock() else {
+            return false;
+        };
+        let Some(active) = guard.as_deref() else {
+            return false;
+        };
+        if !ct_eq(candidate.as_bytes(), active.as_bytes()) {
             return false;
         }
-        self.bootstrap_used
-            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-            .is_ok()
+        *guard = None;
+        true
     }
 
     fn session_cookie_header(&self) -> String {

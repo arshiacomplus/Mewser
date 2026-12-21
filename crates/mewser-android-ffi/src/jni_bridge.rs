@@ -5,7 +5,9 @@ use jni::objects::{JClass, JString};
 use jni::sys::jstring;
 use jni::JNIEnv;
 
-use crate::runtime::{current_auth_url, start_embedded_daemon, stop_embedded_daemon};
+use crate::runtime::{
+    current_auth_url, mint_auth_url, start_embedded_daemon, stop_embedded_daemon,
+};
 
 const RUNTIME_EXCEPTION: &str = "java/lang/RuntimeException";
 
@@ -55,6 +57,18 @@ pub extern "system" fn Java_org_mewser_android_NativeBridge_getAuthUrl<'local>(
     _class: JClass<'local>,
 ) -> jstring {
     match current_auth_url() {
+        Some(url) => new_jstring(&mut env, &url),
+        None => ptr::null_mut(),
+    }
+}
+
+#[no_mangle]
+#[allow(non_snake_case)]
+pub extern "system" fn Java_org_mewser_android_NativeBridge_mintAuthUrl<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+) -> jstring {
+    match mint_auth_url() {
         Some(url) => new_jstring(&mut env, &url),
         None => ptr::null_mut(),
     }

@@ -126,9 +126,13 @@ fn generates_private_client_config_dir_and_cleans_up_on_drop() {
         extra_args: vec![],
     };
 
-    let temp = write_client_config_dir(&profile).expect("write config dir");
+    let custom_base =
+        std::env::temp_dir().join(format!("mewser-custom-base-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&custom_base);
+    let temp = write_client_config_dir(&profile, Some(&custom_base)).expect("write config dir");
     let dir_path = temp.dir().to_path_buf();
     assert!(dir_path.exists());
+    assert!(dir_path.starts_with(&custom_base));
 
     let toml = std::fs::read_to_string(&temp.config_path).expect("read toml");
     assert!(toml.contains(r#"DOMAINS = ["v.example.org"]"#));
@@ -166,6 +170,7 @@ fn generates_private_client_config_dir_and_cleans_up_on_drop() {
         !dir_path.exists(),
         "temp config dir should be removed on drop"
     );
+    let _ = std::fs::remove_dir_all(&custom_base);
 }
 
 #[cfg(unix)]
@@ -202,7 +207,7 @@ async fn start_profile_passes_config_and_cleans_up_on_stop() {
     }
 
     let endpoint = controller
-        .start_profile(script, &profile, Duration::from_secs(2), &[])
+        .start_profile(script, &profile, Duration::from_secs(2), &[], None)
         .await
         .expect("start_profile");
     assert_eq!(endpoint, addr);

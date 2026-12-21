@@ -121,6 +121,15 @@
       const isSocks = transportSel.value === "socks5";
       socksFields.hidden = !isSocks;
       fixedFields.hidden = isSocks;
+      if (isSocks) {
+        const proxyAddr = document.getElementById("socks-proxy-addr");
+        const gwEndpoint = document.getElementById("socks-gateway-endpoint");
+        if (!proxyAddr.value.trim()) proxyAddr.value = "127.0.0.1:1080";
+        if (!gwEndpoint.value.trim()) gwEndpoint.value = "127.0.0.1:4040";
+      } else {
+        const fixedEndpoint = document.getElementById("fixed-endpoint");
+        if (!fixedEndpoint.value.trim()) fixedEndpoint.value = "127.0.0.1:4040";
+      }
     }
 
     function setNotice(msg) {

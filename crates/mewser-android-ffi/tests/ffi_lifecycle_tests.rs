@@ -2,7 +2,7 @@ use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use mewser_android::runtime::{
-    current_auth_url, is_running, start_embedded_daemon, stop_embedded_daemon,
+    current_auth_url, is_running, mint_auth_url, start_embedded_daemon, stop_embedded_daemon,
 };
 use reqwest::header::SET_COOKIE;
 use reqwest::StatusCode;
@@ -58,12 +58,42 @@ fn embedded_daemon_lifecycle_is_idempotent_and_restartable() {
             .and_then(|v| v.to_str().ok())
             .expect("Set-Cookie header");
         assert!(cookie.contains("mewser_session="), "cookie: {cookie}");
+
+        // Reusing the consumed bootstrap URL fails with 401.
+        let reused = client.get(&auth_url).send().await.expect("reused auth_url");
+        assert_eq!(reused.status(), StatusCode::UNAUTHORIZED);
+
+        // Minting a fresh bootstrap URL succeeds once and rejects reuse.
+        let minted_url = mint_auth_url().expect("mint fresh auth_url");
+        assert_ne!(minted_url, auth_url);
+        let minted_resp = client
+            .get(&minted_url)
+            .send()
+            .await
+            .expect("GET minted_url");
+        assert_eq!(minted_resp.status(), StatusCode::SEE_OTHER);
+        let minted_cookie = minted_resp
+            .headers()
+            .get(SET_COOKIE)
+            .and_then(|v| v.to_str().ok())
+            .expect("minted Set-Cookie header");
+        assert!(
+            minted_cookie.contains("mewser_session="),
+            "cookie: {minted_cookie}"
+        );
+        let minted_reused = client
+            .get(&minted_url)
+            .send()
+            .await
+            .expect("reused minted_url");
+        assert_eq!(minted_reused.status(), StatusCode::UNAUTHORIZED);
     });
 
     // Clean stop and verify restart works cleanly.
     stop_embedded_daemon().expect("stop daemon");
     assert!(!is_running());
     assert_eq!(current_auth_url(), None);
+    assert_eq!(mint_auth_url(), None);
 
     let restarted_url =
         start_embedded_daemon("127.0.0.1:0", config_path, None).expect("restart daemon");

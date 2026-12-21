@@ -5,6 +5,8 @@ on:
   push:
     branches: [main]
     paths:
+      - Cargo.toml
+      - Cargo.lock
       - crates/mewser-proto/**
       - crates/mewser-core/**
       - crates/mewser-daemon/**

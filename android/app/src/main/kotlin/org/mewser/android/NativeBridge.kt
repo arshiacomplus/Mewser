@@ -14,4 +14,6 @@ object NativeBridge {
     external fun stopDaemon()
 
     external fun getAuthUrl(): String?
+
+    external fun mintAuthUrl(): String?
 }

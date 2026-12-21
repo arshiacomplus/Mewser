@@ -66,6 +66,15 @@ pub fn current_auth_url() -> Option<String> {
     guard.as_ref().map(|r| r.auth_url.clone())
 }
 
+pub fn mint_auth_url() -> Option<String> {
+    let mut guard = slot().lock().ok()?;
+    let running = guard.as_mut()?;
+    let handle = running.handle.as_ref()?;
+    let url = handle.mint_auth_url();
+    running.auth_url = url.clone();
+    Some(url)
+}
+
 pub fn is_running() -> bool {
     slot().lock().map(|g| g.is_some()).unwrap_or(false)
 }

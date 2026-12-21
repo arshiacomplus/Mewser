@@ -1,6 +1,9 @@
 use std::process::Stdio;
 use std::time::Duration;
-use std::{net::SocketAddr, path::PathBuf};
+use std::{
+    net::SocketAddr,
+    path::{Path, PathBuf},
+};
 
 use serde::Serialize;
 use tokio::io::{AsyncBufReadExt, BufReader};
@@ -95,8 +98,9 @@ impl MasterDnsController {
         profile: &MasterDnsProfile,
         ready_timeout: Duration,
         extra_secrets: &[String],
+        runtime_dir: Option<&Path>,
     ) -> Result<SocketAddr, CoreError> {
-        let temp_config = write_client_config_dir(profile)?;
+        let temp_config = write_client_config_dir(profile, runtime_dir)?;
         let listen_endpoint = profile_listen_endpoint(profile);
 
         let mut args = vec![

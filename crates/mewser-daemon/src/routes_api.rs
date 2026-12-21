@@ -85,9 +85,16 @@ pub async fn connect_handler(
         }
     }
 
+    let runtime_dir = state.config_path.parent().map(|p| p.join("run"));
     state
         .controller
-        .start_profile(binary_path, &profile, DEFAULT_READY_TIMEOUT, &extra_secrets)
+        .start_profile(
+            binary_path,
+            &profile,
+            DEFAULT_READY_TIMEOUT,
+            &extra_secrets,
+            runtime_dir.as_deref(),
+        )
         .await?;
 
     Ok(Json(StatusResponse {

@@ -339,6 +339,24 @@ else
         echo "==> Configuring DOCKER-USER loopback-only iptables lock for port ${BIND_PORT}..."
         write_firewall_helper "DOCKER-USER" "${BIND_PORT}"
         "${FIREWALL_HELPER}"
+        if command -v systemctl >/dev/null 2>&1; then
+            cat > /etc/systemd/system/mewser-gateway-firewall.service <<EOF
+[Unit]
+Description=Mewser Gateway DOCKER-USER loopback firewall lock
+After=docker.service
+Wants=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=${FIREWALL_HELPER}
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target
+EOF
+            systemctl daemon-reload
+            systemctl enable mewser-gateway-firewall.service
+        fi
     fi
 
     SEARXNG_CFG="${COMPOSE_DIR}/searxng/settings.yml"

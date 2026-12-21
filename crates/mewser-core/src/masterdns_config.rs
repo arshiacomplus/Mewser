@@ -112,12 +112,29 @@ pub fn generate_resolvers_txt(profile: &MasterDnsProfile) -> Result<String, Core
     Ok(out)
 }
 
-pub fn write_client_config_dir(profile: &MasterDnsProfile) -> Result<TempConfigDir, CoreError> {
+pub fn write_client_config_dir(
+    profile: &MasterDnsProfile,
+    base_temp_dir: Option<&Path>,
+) -> Result<TempConfigDir, CoreError> {
     let toml = generate_client_config_toml(profile)?;
     let resolvers = generate_resolvers_txt(profile)?;
 
+    let parent_dir = match base_temp_dir {
+        Some(base) => {
+            fs::create_dir_all(base).map_err(|e| CoreError::Io(e.to_string()))?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(base, fs::Permissions::from_mode(0o700))
+                    .map_err(|e| CoreError::Io(e.to_string()))?;
+            }
+            base.to_path_buf()
+        }
+        None => std::env::temp_dir(),
+    };
+
     let seq = RUN_DIR_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let dir = std::env::temp_dir().join(format!("mewser-mdns-{}-{seq}", std::process::id()));
+    let dir = parent_dir.join(format!("mewser-mdns-{}-{seq}", std::process::id()));
     let mut builder = DirBuilder::new();
     #[cfg(unix)]
     {

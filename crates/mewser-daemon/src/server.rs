@@ -48,6 +48,7 @@ impl DaemonConfig {
 pub struct DaemonHandle {
     bound_addr: SocketAddr,
     bootstrap_token: String,
+    auth: Arc<AuthState>,
     shutdown_tx: Option<oneshot::Sender<()>>,
     server_task: JoinHandle<()>,
     controller: Arc<MasterDnsController>,
@@ -60,6 +61,11 @@ impl DaemonHandle {
 
     pub fn auth_url(&self) -> String {
         format!("http://{}/auth?t={}", self.bound_addr, self.bootstrap_token)
+    }
+
+    pub fn mint_auth_url(&self) -> String {
+        let token = self.auth.mint_bootstrap_token();
+        format!("http://{}/auth?t={}", self.bound_addr, token)
     }
 
     pub async fn shutdown(mut self) {
@@ -85,7 +91,7 @@ pub async fn start_daemon(config: DaemonConfig) -> Result<DaemonHandle, DaemonEr
         .map_err(|e| DaemonError::Io(e.to_string()))?;
 
     let auth = Arc::new(AuthState::new(bound_addr.port()));
-    let bootstrap_token = auth.bootstrap_token().to_string();
+    let bootstrap_token = auth.bootstrap_token().unwrap_or_default();
     let controller = Arc::new(MasterDnsController::new());
 
     let state = Arc::new(DaemonState {
@@ -94,7 +100,7 @@ pub async fn start_daemon(config: DaemonConfig) -> Result<DaemonHandle, DaemonEr
         masterdns_binary: config.masterdns_binary,
         controller: Arc::clone(&controller),
         allow_loopback_target: config.allow_loopback_target,
-        auth,
+        auth: Arc::clone(&auth),
     });
 
     let app = Router::new()
@@ -131,6 +137,7 @@ pub async fn start_daemon(config: DaemonConfig) -> Result<DaemonHandle, DaemonEr
     Ok(DaemonHandle {
         bound_addr,
         bootstrap_token,
+        auth,
         shutdown_tx: Some(shutdown_tx),
         server_task,
         controller,
