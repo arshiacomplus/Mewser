@@ -3,17 +3,6 @@ name: Desktop Build
 on:
   workflow_dispatch:
   push:
-    branches: [main]
-    paths:
-      - Cargo.toml
-      - Cargo.lock
-      - crates/mewser-proto/**
-      - crates/mewser-core/**
-      - crates/mewser-daemon/**
-      - crates/mewser-runner/**
-      - web-ui/**
-      - scripts/fetch-masterdns.sh
-      - .github/workflows/desktop-build.yml
     tags:
       - 'v*'
 
@@ -26,7 +15,7 @@ jobs:
     name: Build Desktop (${{ matrix.id }})
     runs-on: ${{ matrix.os }}
     permissions:
-      contents: write
+      contents: read
     strategy:
       fail-fast: false
       matrix:
@@ -43,18 +32,6 @@ jobs:
             archive_ext: zip
             runner_bin: mewser.exe
             client_bin: masterdns-client.exe
-          - id: macos-arm64
-            os: macos-latest
-            target: aarch64-apple-darwin
-            archive_ext: tar.gz
-            runner_bin: mewser
-            client_bin: masterdns-client
-          - id: macos-x86_64
-            os: macos-latest
-            target: x86_64-apple-darwin
-            archive_ext: tar.gz
-            runner_bin: mewser
-            client_bin: masterdns-client
 
     steps:
       - name: Checkout Repository
@@ -116,10 +93,78 @@ jobs:
           name: mewser-${{ matrix.id }}
           path: dist/mewser-${{ matrix.id }}.${{ matrix.archive_ext }}
 
+  build-macos:
+    name: Build Desktop (macOS Intel + ARM64)
+    runs-on: macos-15-intel
+    continue-on-error: true
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust Toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-apple-darwin, aarch64-apple-darwin
+
+      - name: Rust Dependency Cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: macos-all
+
+      - name: Build, Stage & Package macOS (x86_64)
+        shell: bash
+        run: |
+          cargo build --release --locked --target x86_64-apple-darwin -p mewser-runner
+          STAGE="dist/mewser-macos-x86_64"
+          mkdir -p "${STAGE}"
+          ./scripts/fetch-masterdns.sh \
+            --target x86_64-apple-darwin \
+            --out "${STAGE}/masterdns-client"
+          cp target/x86_64-apple-darwin/release/mewser "${STAGE}/mewser"
+          cp README.md "${STAGE}/README.md"
+          if [ -f LICENSE ]; then
+            cp LICENSE "${STAGE}/LICENSE"
+          fi
+          chmod +x "${STAGE}/mewser" "${STAGE}/masterdns-client"
+          tar -czf dist/mewser-macos-x86_64.tar.gz -C dist mewser-macos-x86_64
+          ls -lh "${STAGE}" dist/mewser-macos-x86_64.tar.gz
+
+      - name: Upload Artifact (macOS x86_64)
+        uses: actions/upload-artifact@v4
+        with:
+          name: mewser-macos-x86_64
+          path: dist/mewser-macos-x86_64.tar.gz
+
+      - name: Build, Stage & Package macOS (arm64)
+        shell: bash
+        run: |
+          cargo build --release --locked --target aarch64-apple-darwin -p mewser-runner
+          STAGE="dist/mewser-macos-arm64"
+          mkdir -p "${STAGE}"
+          ./scripts/fetch-masterdns.sh \
+            --target aarch64-apple-darwin \
+            --out "${STAGE}/masterdns-client"
+          cp target/aarch64-apple-darwin/release/mewser "${STAGE}/mewser"
+          cp README.md "${STAGE}/README.md"
+          if [ -f LICENSE ]; then
+            cp LICENSE "${STAGE}/LICENSE"
+          fi
+          chmod +x "${STAGE}/mewser" "${STAGE}/masterdns-client"
+          tar -czf dist/mewser-macos-arm64.tar.gz -C dist mewser-macos-arm64
+          ls -lh "${STAGE}" dist/mewser-macos-arm64.tar.gz
+
+      - name: Upload Artifact (macOS arm64)
+        uses: actions/upload-artifact@v4
+        with:
+          name: mewser-macos-arm64
+          path: dist/mewser-macos-arm64.tar.gz
+
   release:
     name: Attach Desktop Bundles to Release
-    needs: build-desktop
-    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [build-desktop, build-macos]
+    if: always() && startsWith(github.ref, 'refs/tags/v') && needs.build-desktop.result == 'success'
     runs-on: ubuntu-latest
     permissions:
       contents: write

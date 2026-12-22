@@ -3,19 +3,6 @@ name: Android Build
 on:
   workflow_dispatch:
   push:
-    branches: [main]
-    paths:
-      - Cargo.toml
-      - Cargo.lock
-      - crates/mewser-proto/**
-      - crates/mewser-core/**
-      - crates/mewser-daemon/**
-      - crates/mewser-android-ffi/**
-      - web-ui/**
-      - android/**
-      - scripts/build-android-jni.sh
-      - scripts/fetch-masterdns.sh
-      - .github/workflows/android-build.yml
     tags:
       - 'v*'
 
