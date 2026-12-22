@@ -7,6 +7,10 @@ BIND_ADDR="127.0.0.1:4040"
 BIND_EXPLICIT=0
 MODE=""
 TUNNEL=""
+WITH_MASTERDNS=0
+MASTERDNS_DOMAIN=""
+ENCRYPTION_METHOD="1"
+MASTERDNS_DIR="/opt/masterdns"
 FIREWALL_HELPER="/usr/local/sbin/mewser-gateway-firewall.sh"
 
 usage() {
@@ -14,11 +18,14 @@ usage() {
 Usage: install-gateway.sh [OPTIONS]
 
 Options:
-  --mode <systemd|docker>  Installation mode (default: interactive prompt, defaults to systemd)
-  --tunnel <socks5|tcp>    MasterDNS tunnel mode (default: interactive prompt, defaults to socks5)
-  --dir <path>             Repository directory (default: /opt/mewser)
-  --bind <addr>            Override gateway bind address (e.g. 203.0.113.10:4040 or 127.0.0.1:4040)
-  -h, --help               Show this help message
+  --mode <systemd|docker>     Installation mode (default: interactive prompt, defaults to systemd)
+  --tunnel <socks5|tcp>       MasterDNS tunnel mode (default: interactive prompt, defaults to socks5)
+  --dir <path>                Repository directory (default: /opt/mewser)
+  --bind <addr>               Override gateway bind address (e.g. 203.0.113.10:4040 or 127.0.0.1:4040)
+  --with-masterdns            Also install & configure MasterDnsVPN server as a systemd service
+  --domain <DOMAIN>           Delegated NS tunnel subdomain (required with --with-masterdns)
+  --encryption-method <0..5>  MasterDNS DATA_ENCRYPTION_METHOD (default: 1 = XOR)
+  -h, --help                  Show this help message
 EOF
 }
 
@@ -76,6 +83,88 @@ EOF
     chmod 0755 "${FIREWALL_HELPER}"
 }
 
+set_toml_kv() {
+    local file="$1"
+    local key="$2"
+    local value="$3"
+    local tmp
+    tmp="$(mktemp)"
+    awk -v k="${key}" -v v="${value}" '
+        BEGIN { updated = 0 }
+        $0 ~ ("^[[:space:]]*" k "[[:space:]]*=") {
+            if (!updated) {
+                print k " = " v
+                updated = 1
+            }
+            next
+        }
+        { print }
+        END {
+            if (!updated) {
+                print k " = " v
+            }
+        }
+    ' "${file}" > "${tmp}"
+    mv "${tmp}" "${file}"
+}
+
+extract_zip_archive() {
+    local archive="$1"
+    local dest="$2"
+    if ! command -v unzip >/dev/null 2>&1; then
+        if command -v apt-get >/dev/null 2>&1; then
+            DEBIAN_FRONTEND=noninteractive apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y unzip || true
+        elif command -v dnf >/dev/null 2>&1; then
+            dnf install -y unzip || true
+        elif command -v yum >/dev/null 2>&1; then
+            yum install -y unzip || true
+        elif command -v apk >/dev/null 2>&1; then
+            apk add --no-cache unzip || true
+        elif command -v pacman >/dev/null 2>&1; then
+            pacman -Sy --noconfirm unzip || true
+        fi
+    fi
+
+    if command -v unzip >/dev/null 2>&1; then
+        unzip -oq "${archive}" -d "${dest}"
+        return 0
+    fi
+    if command -v python3 >/dev/null 2>&1; then
+        python3 -m zipfile -e "${archive}" "${dest}"
+        return 0
+    fi
+    if command -v tar >/dev/null 2>&1 && tar -xf "${archive}" -C "${dest}" 2>/dev/null; then
+        return 0
+    fi
+    die "No zip extractor found (tried unzip, python3, tar)."
+}
+
+generate_encrypt_key() {
+    if command -v openssl >/dev/null 2>&1; then
+        openssl rand -hex 16
+    else
+        head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n'
+    fi
+}
+
+warn_if_port_53_occupied() {
+    local occupied=""
+    if command -v ss >/dev/null 2>&1; then
+        occupied="$(ss -Hulnp 2>/dev/null | grep -E '[:.]53[[:space:]]' || true)"
+    fi
+    if [[ -n "${occupied}" ]] && ! printf '%s\n' "${occupied}" | grep -q 'masterdnsvpn-server'; then
+        cat >&2 <<'EOF'
+WARNING: UDP port 53 appears to be in use by another process (often systemd-resolved).
+If masterdns-server fails to bind port 53, disable the local stub listener and restart:
+
+  sudo mkdir -p /etc/systemd/resolved.conf.d
+  printf '[Resolve]\nDNSStubListener=no\n' | sudo tee /etc/systemd/resolved.conf.d/disable-stub.conf
+  sudo systemctl restart systemd-resolved
+  sudo systemctl restart masterdns-server.service
+EOF
+    fi
+}
+
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --mode)
@@ -97,6 +186,20 @@ while [[ $# -gt 0 ]]; do
             [[ $# -ge 2 ]] || die "--bind requires an address (e.g. 127.0.0.1:4040)"
             BIND_ADDR="$2"
             BIND_EXPLICIT=1
+            shift 2
+            ;;
+        --with-masterdns)
+            WITH_MASTERDNS=1
+            shift
+            ;;
+        --domain)
+            [[ $# -ge 2 ]] || die "--domain requires a delegated NS subdomain (e.g. t.example.com)"
+            MASTERDNS_DOMAIN="$2"
+            shift 2
+            ;;
+        --encryption-method)
+            [[ $# -ge 2 ]] || die "--encryption-method requires a value between 0 and 5"
+            ENCRYPTION_METHOD="$2"
             shift 2
             ;;
         -h|--help)
@@ -185,6 +288,18 @@ if [[ "${TUNNEL}" == "socks5" ]]; then
     require_cmd iptables
 fi
 
+if [[ "${WITH_MASTERDNS}" -eq 1 ]]; then
+    require_cmd systemctl
+    [[ -n "${MASTERDNS_DOMAIN}" ]] || die "--domain is required when --with-masterdns is enabled."
+    if [[ ! "${MASTERDNS_DOMAIN}" =~ ^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$ ]] \
+        || [[ "${MASTERDNS_DOMAIN}" != *.* ]] \
+        || [[ "${MASTERDNS_DOMAIN}" == *..* ]]; then
+        die "Invalid --domain '${MASTERDNS_DOMAIN}'. Provide a valid subdomain (e.g. t.example.com)."
+    fi
+    [[ "${ENCRYPTION_METHOD}" =~ ^[0-5]$ ]] \
+        || die "Invalid --encryption-method '${ENCRYPTION_METHOD}'. Expected an integer 0..5."
+fi
+
 require_cmd git
 require_cmd curl
 require_cmd openssl
@@ -233,6 +348,22 @@ if [[ "${MODE}" == "systemd" ]]; then
         curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
         # shellcheck disable=SC1091
         source "${HOME}/.cargo/env"
+    fi
+
+    if ! command -v cc >/dev/null 2>&1 && ! command -v gcc >/dev/null 2>&1; then
+        echo "==> Installing C compiler and pkg-config..."
+        if command -v apt-get >/dev/null 2>&1; then
+            DEBIAN_FRONTEND=noninteractive apt-get update
+            DEBIAN_FRONTEND=noninteractive apt-get install -y build-essential pkg-config
+        elif command -v dnf >/dev/null 2>&1; then
+            dnf install -y gcc pkgconf-pkg-config
+        elif command -v yum >/dev/null 2>&1; then
+            yum install -y gcc pkgconfig
+        elif command -v apk >/dev/null 2>&1; then
+            apk add --no-cache build-base pkgconfig
+        elif command -v pacman >/dev/null 2>&1; then
+            pacman -Sy --noconfirm base-devel pkgconf
+        fi
     fi
 
     if ! command -v cc >/dev/null 2>&1 && ! command -v gcc >/dev/null 2>&1; then
@@ -386,7 +517,118 @@ if [[ "${HEALTHY}" -ne 1 ]]; then
     die "Health check failed at http://${HEALTH_ADDR}/health after 30s."
 fi
 
-cat <<EOF
+MASTERDNS_ENC_KEY=""
+MASTERDNS_START_OK=1
+if [[ "${WITH_MASTERDNS}" -eq 1 ]]; then
+    echo "==> Installing MasterDnsVPN server into ${MASTERDNS_DIR}..."
+    HOST_ARCH="$(uname -m)"
+    case "${HOST_ARCH}" in
+        x86_64|amd64) MDNS_ARCH="AMD64" ;;
+        aarch64|arm64) MDNS_ARCH="ARM64" ;;
+        *) die "Unsupported architecture '${HOST_ARCH}' for MasterDnsVPN server." ;;
+    esac
+
+    MDNS_URL="https://github.com/masterking32/MasterDnsVPN/releases/latest/download/MasterDnsVPN_Server_Linux_${MDNS_ARCH}.zip"
+    MDNS_TMP="$(mktemp -d)"
+    trap 'rm -rf "${MDNS_TMP}"' EXIT
+    MDNS_ZIP="${MDNS_TMP}/server.zip"
+    MDNS_EXTRACT="${MDNS_TMP}/extract"
+    mkdir -p "${MDNS_EXTRACT}" "${MASTERDNS_DIR}"
+
+    echo "==> Downloading ${MDNS_URL}..."
+    curl -fL -o "${MDNS_ZIP}" "${MDNS_URL}"
+    extract_zip_archive "${MDNS_ZIP}" "${MDNS_EXTRACT}"
+
+    if systemctl is-active --quiet masterdns-server.service 2>/dev/null; then
+        systemctl stop masterdns-server.service
+    fi
+
+    MDNS_BIN="$(find "${MDNS_EXTRACT}" -type f \( -name 'MasterDnsVPN_Server_Linux_*' -o -name 'masterdnsvpn-server' \) ! -name '*.toml*' ! -name '*.txt' ! -name '*.md' | head -n1 || true)"
+    [[ -n "${MDNS_BIN}" ]] || die "Could not locate MasterDnsVPN server binary inside downloaded archive."
+    install -m 0755 "${MDNS_BIN}" "${MASTERDNS_DIR}/masterdnsvpn-server"
+
+    MDNS_CFG="${MASTERDNS_DIR}/server_config.toml"
+    if [[ ! -f "${MDNS_CFG}" ]]; then
+        MDNS_SAMPLE="$(find "${MDNS_EXTRACT}" -type f -name 'server_config.toml*' | head -n1 || true)"
+        if [[ -n "${MDNS_SAMPLE}" ]]; then
+            cp "${MDNS_SAMPLE}" "${MDNS_CFG}"
+        else
+            curl -fsSL "https://raw.githubusercontent.com/masterking32/MasterDnsVPN/main/server_config.toml.simple" -o "${MDNS_CFG}"
+        fi
+    fi
+
+    KEY_FILE="${MASTERDNS_DIR}/encrypt_key.txt"
+    if [[ -s "${KEY_FILE}" ]]; then
+        echo "==> Preserving existing MasterDnsVPN key in ${KEY_FILE}."
+    else
+        generate_encrypt_key > "${KEY_FILE}"
+        chmod 600 "${KEY_FILE}"
+        echo "==> Generated new MasterDnsVPN key at ${KEY_FILE} (mode 600)."
+    fi
+    MASTERDNS_ENC_KEY="$(tr -d '[:space:]' < "${KEY_FILE}")"
+
+    set_toml_kv "${MDNS_CFG}" "DOMAIN" "[\"${MASTERDNS_DOMAIN}\"]"
+    set_toml_kv "${MDNS_CFG}" "DATA_ENCRYPTION_METHOD" "${ENCRYPTION_METHOD}"
+    set_toml_kv "${MDNS_CFG}" "ENCRYPTION_KEY_FILE" "\"encrypt_key.txt\""
+    set_toml_kv "${MDNS_CFG}" "USE_EXTERNAL_SOCKS5" "false"
+    if [[ "${TUNNEL}" == "tcp" ]]; then
+        set_toml_kv "${MDNS_CFG}" "PROTOCOL_TYPE" "\"TCP\""
+        set_toml_kv "${MDNS_CFG}" "FORWARD_IP" "\"127.0.0.1\""
+        set_toml_kv "${MDNS_CFG}" "FORWARD_PORT" "${BIND_PORT}"
+    else
+        set_toml_kv "${MDNS_CFG}" "PROTOCOL_TYPE" "\"SOCKS5\""
+        set_toml_kv "${MDNS_CFG}" "FORWARD_IP" "\"\""
+        set_toml_kv "${MDNS_CFG}" "FORWARD_PORT" "0"
+    fi
+
+    warn_if_port_53_occupied
+
+    cat > /etc/systemd/system/masterdns-server.service <<EOF
+[Unit]
+Description=MasterDnsVPN Server
+After=network-online.target mewser-gateway.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=${MASTERDNS_DIR}
+ExecStart=${MASTERDNS_DIR}/masterdnsvpn-server -config ${MASTERDNS_DIR}/server_config.toml
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+    systemctl daemon-reload
+    if ! systemctl enable --now masterdns-server.service; then
+        MASTERDNS_START_OK=0
+        echo "WARNING: masterdns-server.service failed to start. Check: journalctl -u masterdns-server.service -n 50" >&2
+    fi
+fi
+
+if [[ "${WITH_MASTERDNS}" -eq 1 ]]; then
+    CLIENT_TRANSPORT="SOCKS5"
+    if [[ "${TUNNEL}" == "tcp" ]]; then
+        CLIENT_TRANSPORT="Fixed TCP"
+    fi
+    cat <<EOF
+
+====================================================================
+  Mewser Client Settings (Full Stack)
+====================================================================
+  Tunnel Domain:     ${MASTERDNS_DOMAIN}
+  Encryption Method: ${ENCRYPTION_METHOD}
+  Encryption Key:    ${MASTERDNS_ENC_KEY}
+  Transport Mode:    ${CLIENT_TRANSPORT}
+  Gateway Endpoint:  ${HEALTH_ADDR}
+  Gateway Auth Token:${AUTH_TOKEN:+ ${AUTH_TOKEN}}
+EOF
+    if [[ "${MASTERDNS_START_OK}" -ne 1 ]]; then
+        echo "  NOTE: masterdns-server.service did not start cleanly (see warning above)."
+    fi
+else
+    cat <<EOF
 
 ====================================================================
   Mewser Gateway v2 is running
@@ -399,6 +641,7 @@ cat <<EOF
   Paste the Tunnel Mode, Gateway Endpoint, and Auth Token above
   into Mewser's /settings page.
 EOF
+fi
 
 if [[ "${MODE}" == "systemd" ]]; then
     cat <<'EOF'
@@ -417,6 +660,12 @@ else
     Logs:    cd ${MEWSER_DIR}/deploy/gateway && docker compose logs -f
     Restart: cd ${MEWSER_DIR}/deploy/gateway && docker compose restart
     Stop:    cd ${MEWSER_DIR}/deploy/gateway && docker compose down
+EOF
+fi
+if [[ "${WITH_MASTERDNS}" -eq 1 ]]; then
+    cat <<'EOF'
+    MDNS Status: sudo systemctl status masterdns-server.service
+    MDNS Logs:   sudo journalctl -u masterdns-server.service -f
 EOF
 fi
 echo "===================================================================="
