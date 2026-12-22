@@ -94,7 +94,7 @@ impl AuthState {
 
     fn session_cookie_header(&self) -> String {
         format!(
-            "{SESSION_COOKIE_NAME}={}; HttpOnly; SameSite=Strict; Path=/",
+            "{SESSION_COOKIE_NAME}={}; HttpOnly; SameSite=Lax; Path=/",
             self.session_token
         )
     }

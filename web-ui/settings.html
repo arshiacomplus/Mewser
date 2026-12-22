@@ -4,6 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Settings - Mewser</title>
+  <link rel="icon" type="image/svg+xml" href="/assets/favicon.svg">
   <link rel="stylesheet" href="/assets/style.css">
   <script defer src="/assets/app.js"></script>
 </head>
@@ -65,11 +66,11 @@
           </div>
           <div class="field">
             <label for="profile-key">Encryption Key</label>
-            <input id="profile-key" type="password" autocomplete="off" placeholder="Leave masked to keep existing">
+            <input id="profile-key" type="text" autocomplete="off" placeholder="MasterDNS encryption key">
           </div>
           <div class="field">
             <label for="gateway-token">Gateway Auth Token</label>
-            <input id="gateway-token" type="password" autocomplete="off" placeholder="Leave masked to keep existing">
+            <input id="gateway-token" type="text" autocomplete="off" placeholder="Gateway bearer token">
           </div>
         </div>
         <div class="field">
@@ -99,7 +100,7 @@
             </div>
             <div class="field">
               <label for="socks-pass">SOCKS5 Password (optional)</label>
-              <input id="socks-pass" type="password" autocomplete="off">
+              <input id="socks-pass" type="text" autocomplete="off" placeholder="Optional SOCKS5 password">
             </div>
           </div>
         </div>

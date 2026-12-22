@@ -30,9 +30,9 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for details and [AGENTS.md](AGENTS.md) fo
 ### Localhost Security Model
 
 - The daemon refuses to bind non-loopback addresses.
-- Startup prints a one-time `/auth?t=<token>` URL exchanged for an `HttpOnly; SameSite=Strict` session cookie (`mewser_session`).
+- Startup prints a one-time `/auth?t=<token>` URL exchanged for an `HttpOnly; SameSite=Lax` session cookie (`mewser_session`).
 - All routes validate the `Host` header (`127.0.0.1:<port>` or `localhost:<port>`); `POST /api/*` routes also enforce `Origin` / `Sec-Fetch-Site` checks.
-- Untrusted HTML/search content is escaped before rendering, and secrets are masked in `Debug` output, logs, and `GET /api/config`.
+- Untrusted HTML/search content is escaped before rendering, and secrets are redacted in `Debug` output and logs.
 
 ## Quickstart
 

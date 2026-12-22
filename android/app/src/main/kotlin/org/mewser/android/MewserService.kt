@@ -123,7 +123,7 @@ class MewserService : Service() {
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle("Mewser Active")
             .setContentText(text)
-            .setSmallIcon(android.R.drawable.ic_menu_compass)
+            .setSmallIcon(R.drawable.ic_stat_mewser)
             .setOngoing(true)
             .setContentIntent(openPending)
             .addAction(0, "Open", openPending)

@@ -241,7 +241,7 @@ pub fn render_error_page(title: &str, message: &str, back_url: &str) -> String {
         "/"
     };
     format!(
-        r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{} - Mewser</title><link rel="stylesheet" href="/assets/style.css"></head><body><main class="error-box"><h1>{}</h1><p>{}</p><a class="btn" href="{}">Back</a></main></body></html>"#,
+        r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{} - Mewser</title><link rel="icon" type="image/svg+xml" href="/assets/favicon.svg"><link rel="stylesheet" href="/assets/style.css"></head><body><main class="error-box"><h1>{}</h1><p>{}</p><a class="btn" href="{}">Back</a></main></body></html>"#,
         escape_html(title),
         escape_html(title),
         escape_html(message),

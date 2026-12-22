@@ -5,9 +5,7 @@ use std::time::Duration;
 use axum::extract::State;
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::Json;
-use mewser_core::{
-    save_config, CoreConfig, MasterDnsProfile, Socks5Auth, TunnelState, TunnelTransport,
-};
+use mewser_core::{save_config, CoreConfig, MasterDnsProfile, TunnelState};
 use serde::{Deserialize, Serialize};
 use tokio_stream::wrappers::{BroadcastStream, WatchStream};
 use tokio_stream::StreamExt;
@@ -15,7 +13,6 @@ use tokio_stream::StreamExt;
 use crate::error::DaemonError;
 use crate::state::DaemonState;
 
-const SECRET_MASK: &str = "********";
 const DEFAULT_READY_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Serialize)]
@@ -54,7 +51,7 @@ pub async fn status_handler(State(state): State<Arc<DaemonState>>) -> Json<Statu
 
 pub async fn get_config_handler(State(state): State<Arc<DaemonState>>) -> Json<ConfigPayload> {
     let cfg = state.config.read().await;
-    Json(mask_config(&cfg))
+    Json(config_to_payload(&cfg))
 }
 
 pub async fn post_config_handler(
@@ -64,9 +61,9 @@ pub async fn post_config_handler(
     let existing = state.config.read().await.clone();
     let merged = merge_config(&existing, incoming);
     save_config(&state.config_path, &merged)?;
-    let masked = mask_config(&merged);
+    let response = config_to_payload(&merged);
     *state.config.write().await = merged;
-    Ok(Json(masked))
+    Ok(Json(response))
 }
 
 pub async fn connect_handler(
@@ -143,80 +140,25 @@ pub async fn events_handler(
     Sse::new(state_stream.merge(log_stream)).keep_alive(KeepAlive::default())
 }
 
-fn mask_config(cfg: &CoreConfig) -> ConfigPayload {
-    let profiles = cfg
-        .profiles
-        .iter()
-        .map(|p| {
-            let mut masked = p.clone();
-            if !masked.encryption_key.is_empty() {
-                masked.encryption_key = SECRET_MASK.into();
-            }
-            if let TunnelTransport::Socks5 {
-                auth: Some(auth), ..
-            } = &mut masked.transport
-            {
-                if !auth.password.is_empty() {
-                    auth.password = SECRET_MASK.into();
-                }
-            }
-            masked
-        })
-        .collect();
-
-    let gateway_auth_token = cfg
-        .gateway_auth_token
-        .as_deref()
-        .filter(|t| !t.is_empty())
-        .map(|_| SECRET_MASK.into());
-
+fn config_to_payload(cfg: &CoreConfig) -> ConfigPayload {
     ConfigPayload {
         selected_profile_id: cfg.selected_profile_id.clone(),
-        profiles,
-        gateway_auth_token,
+        profiles: cfg.profiles.clone(),
+        gateway_auth_token: cfg.gateway_auth_token.clone(),
         timeout_secs: Some(cfg.timeout_secs),
         max_response_bytes: Some(cfg.max_response_bytes),
     }
 }
 
 fn merge_config(existing: &CoreConfig, incoming: ConfigPayload) -> CoreConfig {
-    let gateway_auth_token = match incoming.gateway_auth_token {
-        Some(ref tok) if is_masked_or_empty(tok) => existing.gateway_auth_token.clone(),
-        None => existing.gateway_auth_token.clone(),
-        Some(tok) => Some(tok),
-    };
-
-    let profiles = incoming
-        .profiles
-        .into_iter()
-        .map(|mut prof| {
-            if let Some(prev) = existing.profiles.iter().find(|p| p.id == prof.id) {
-                if is_masked_or_empty(&prof.encryption_key) {
-                    prof.encryption_key = prev.encryption_key.clone();
-                }
-                if let (
-                    TunnelTransport::Socks5 {
-                        auth: Some(Socks5Auth { password, .. }),
-                        ..
-                    },
-                    TunnelTransport::Socks5 {
-                        auth: Some(prev_auth),
-                        ..
-                    },
-                ) = (&mut prof.transport, &prev.transport)
-                {
-                    if is_masked_or_empty(password) {
-                        *password = prev_auth.password.clone();
-                    }
-                }
-            }
-            prof
-        })
-        .collect();
+    let gateway_auth_token = incoming
+        .gateway_auth_token
+        .map(|tok| tok.trim().to_string())
+        .filter(|tok| !tok.is_empty());
 
     CoreConfig {
         selected_profile_id: incoming.selected_profile_id,
-        profiles,
+        profiles: incoming.profiles,
         gateway_auth_token,
         timeout_secs: incoming
             .timeout_secs
@@ -226,8 +168,4 @@ fn merge_config(existing: &CoreConfig, incoming: ConfigPayload) -> CoreConfig {
             .max_response_bytes
             .unwrap_or(existing.max_response_bytes),
     }
-}
-
-fn is_masked_or_empty(s: &str) -> bool {
-    s.is_empty() || s == SECRET_MASK
 }

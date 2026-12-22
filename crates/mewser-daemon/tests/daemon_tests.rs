@@ -178,7 +178,7 @@ async fn enforces_security_renders_ui_streams_sse_and_masks_config() {
         .expect("status");
     assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
 
-    // Bootstrap auth URL -> 303 with HttpOnly; SameSite=Strict cookie
+    // Bootstrap auth URL -> 303 with HttpOnly; SameSite=Lax cookie
     let resp = client.get(&auth_url).send().await.expect("auth");
     assert_eq!(resp.status(), StatusCode::SEE_OTHER);
     let set_cookie = resp
@@ -187,10 +187,7 @@ async fn enforces_security_renders_ui_streams_sse_and_masks_config() {
         .and_then(|v| v.to_str().ok())
         .expect("set-cookie");
     assert!(set_cookie.contains("HttpOnly"), "cookie: {set_cookie}");
-    assert!(
-        set_cookie.contains("SameSite=Strict"),
-        "cookie: {set_cookie}"
-    );
+    assert!(set_cookie.contains("SameSite=Lax"), "cookie: {set_cookie}");
     let session_cookie = set_cookie
         .split(';')
         .next()
@@ -262,7 +259,21 @@ async fn enforces_security_renders_ui_streams_sse_and_masks_config() {
     assert!(sse_text.contains("Disconnected"), "sse: {sse_text}");
     drop(sse_resp);
 
-    // GET /api/config masks secrets; POST /api/config persists and preserves masked secrets
+    // GET /assets/favicon.svg returns 200 image/svg+xml
+    let resp = client
+        .get(format!("{base}/assets/favicon.svg"))
+        .send()
+        .await
+        .expect("favicon");
+    assert_eq!(resp.status(), StatusCode::OK);
+    let fav_type = resp
+        .headers()
+        .get(CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    assert_eq!(fav_type, "image/svg+xml");
+
+    // GET /api/config returns plain stored values; POST /api/config persists updates
     let resp = client
         .get(format!("{base}/api/config"))
         .header("Cookie", &session_cookie)
@@ -271,12 +282,14 @@ async fn enforces_security_renders_ui_streams_sse_and_masks_config() {
         .expect("get config");
     assert_eq!(resp.status(), StatusCode::OK);
     let text = resp.text().await.expect("cfg text");
-    assert!(!text.contains(GW_TOKEN));
-    assert!(!text.contains(ENC_KEY));
-    assert!(text.contains("********"));
+    assert!(text.contains(GW_TOKEN));
+    assert!(text.contains(ENC_KEY));
+    assert!(!text.contains("********"));
 
     let mut payload: serde_json::Value = serde_json::from_str(&text).expect("json");
     payload["timeout_secs"] = json!(22);
+    payload["gateway_auth_token"] = json!("updated-gw-token");
+    payload["profiles"][0]["encryption_key"] = json!("updated-enc-key");
     let resp = client
         .post(format!("{base}/api/config"))
         .header("Cookie", &session_cookie)
@@ -286,11 +299,17 @@ async fn enforces_security_renders_ui_streams_sse_and_masks_config() {
         .await
         .expect("post config");
     assert_eq!(resp.status(), StatusCode::OK);
+    let post_text = resp.text().await.expect("post cfg text");
+    assert!(post_text.contains("updated-gw-token"));
+    assert!(post_text.contains("updated-enc-key"));
 
     let saved = load_config(&config_path).expect("reload config");
     assert_eq!(saved.timeout_secs, 22);
-    assert_eq!(saved.gateway_auth_token.as_deref(), Some(GW_TOKEN));
-    assert_eq!(saved.profiles[0].encryption_key, ENC_KEY);
+    assert_eq!(
+        saved.gateway_auth_token.as_deref(),
+        Some("updated-gw-token")
+    );
+    assert_eq!(saved.profiles[0].encryption_key, "updated-enc-key");
 
     daemon.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);

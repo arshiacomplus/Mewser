@@ -28,5 +28,5 @@ Mewser v2 does **not** claim the OS VPN slot on Android. It runs inside an Andro
 ## Localhost Security Model
 
 - Bootstrap uses a one-time authentication token to establish a session.
-- Sessions are stored in an `HttpOnly; SameSite=Strict` cookie.
+- Sessions are stored in an `HttpOnly; SameSite=Lax` cookie.
 - Requests to the `127.0.0.1` daemon enforce strict `Host` and `Origin` validation.
