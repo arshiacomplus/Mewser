@@ -58,7 +58,7 @@ jobs:
           if ! command -v cargo-ndk >/dev/null 2>&1; then
             cargo install cargo-ndk --locked
           fi
-          cargo-ndk --version
+          cargo ndk --version
 
       - name: Resolve Android NDK Path
         run: |
