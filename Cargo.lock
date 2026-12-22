@@ -1003,7 +1003,7 @@ checksum = "4566d79b1fa17cb1520b5ec00f8d8865b2121b8e2e27a6ebbac504f45d86eb36"
 
 [[package]]
 name = "mewser-android-ffi"
-version = "0.2.0-alpha.1"
+version = "0.2.0"
 dependencies = [
  "jni",
  "mewser-daemon",
@@ -1013,7 +1013,7 @@ dependencies = [
 
 [[package]]
 name = "mewser-core"
-version = "0.2.0-alpha.1"
+version = "0.2.0"
 dependencies = [
  "mewser-proto",
  "reqwest",
@@ -1026,7 +1026,7 @@ dependencies = [
 
 [[package]]
 name = "mewser-daemon"
-version = "0.2.0-alpha.1"
+version = "0.2.0"
 dependencies = [
  "axum",
  "mewser-core",
@@ -1044,7 +1044,7 @@ dependencies = [
 
 [[package]]
 name = "mewser-gateway"
-version = "0.2.0-alpha.1"
+version = "0.2.0"
 dependencies = [
  "axum",
  "mewser-proto",
@@ -1059,7 +1059,7 @@ dependencies = [
 
 [[package]]
 name = "mewser-proto"
-version = "0.2.0-alpha.1"
+version = "0.2.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -1069,7 +1069,7 @@ dependencies = [
 
 [[package]]
 name = "mewser-runner"
-version = "0.2.0-alpha.1"
+version = "0.2.0"
 dependencies = [
  "clap",
  "directories",
