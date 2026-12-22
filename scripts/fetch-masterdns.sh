@@ -2,7 +2,6 @@
 set -euo pipefail
 
 REPO="masterking32/MasterDnsVPN"
-API_URL="https://api.github.com/repos/${REPO}/releases/latest"
 OUT_PATH=""
 TARGET_TRIPLE=""
 ANDROID_MODE=0
@@ -100,41 +99,7 @@ else
     fi
 fi
 
-resolve_download_url() {
-    local asset="$1"
-    local json
-    json="$(curl -fsSL "${API_URL}")"
-    if command -v jq >/dev/null 2>&1; then
-        printf '%s' "${json}" | jq -er --arg name "${asset}" '.assets[] | select(.name == $name) | .browser_download_url' | head -n1
-    elif command -v python3 >/dev/null 2>&1; then
-        printf '%s' "${json}" | python3 -c "
-import json, sys
-data = json.load(sys.stdin)
-target = sys.argv[1]
-for asset in data.get('assets', []):
-    if asset.get('name') == target:
-        print(asset['browser_download_url'])
-        sys.exit(0)
-sys.exit(1)
-" "${asset}"
-    elif command -v python >/dev/null 2>&1; then
-        printf '%s' "${json}" | python -c "
-import json, sys
-data = json.load(sys.stdin)
-target = sys.argv[1]
-for asset in data.get('assets', []):
-    if asset.get('name') == target:
-        print(asset['browser_download_url'])
-        sys.exit(0)
-sys.exit(1)
-" "${asset}"
-    else
-        die "jq, python3, or python is required to parse GitHub release metadata."
-    fi
-}
-
-echo "==> Querying latest ${REPO} release for ${ASSET_NAME}..."
-DOWNLOAD_URL="$(resolve_download_url "${ASSET_NAME}")" || die "Could not find asset '${ASSET_NAME}' in latest release."
+DOWNLOAD_URL="https://github.com/${REPO}/releases/latest/download/${ASSET_NAME}"
 
 TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "${TMP_DIR}"' EXIT
@@ -145,21 +110,52 @@ curl -fL --progress-bar -o "${ARCHIVE}" "${DOWNLOAD_URL}"
 
 EXTRACT_DIR="${TMP_DIR}/extract"
 mkdir -p "${EXTRACT_DIR}"
+
+extract_zip() {
+    local archive="$1"
+    local dest="$2"
+    if command -v unzip >/dev/null 2>&1; then
+        unzip -q "${archive}" -d "${dest}"
+        return 0
+    fi
+    if command -v tar >/dev/null 2>&1 && tar -xf "${archive}" -C "${dest}" 2>/dev/null; then
+        return 0
+    fi
+    if command -v powershell.exe >/dev/null 2>&1; then
+        local ps_archive="${archive}"
+        local ps_dest="${dest}"
+        if command -v cygpath >/dev/null 2>&1; then
+            ps_archive="$(cygpath -w "${archive}")"
+            ps_dest="$(cygpath -w "${dest}")"
+        fi
+        powershell.exe -NoProfile -Command "Expand-Archive -LiteralPath '${ps_archive}' -DestinationPath '${ps_dest}' -Force"
+        return 0
+    fi
+    if command -v python3 >/dev/null 2>&1; then
+        python3 -m zipfile -e "${archive}" "${dest}"
+        return 0
+    fi
+    if command -v python >/dev/null 2>&1; then
+        python -m zipfile -e "${archive}" "${dest}"
+        return 0
+    fi
+    die "No zip extractor found (tried unzip, tar, powershell.exe, python3, python)."
+}
+
 case "${ASSET_NAME}" in
     *.tar.gz|*.tgz)
         command -v tar >/dev/null 2>&1 || die "tar is required."
         tar -xzf "${ARCHIVE}" -C "${EXTRACT_DIR}"
         ;;
     *.zip)
-        command -v unzip >/dev/null 2>&1 || die "unzip is required."
-        unzip -q "${ARCHIVE}" -d "${EXTRACT_DIR}"
+        extract_zip "${ARCHIVE}" "${EXTRACT_DIR}"
         ;;
     *) die "Unsupported archive format: ${ASSET_NAME}" ;;
 esac
 
 BIN_PATH="$(find "${EXTRACT_DIR}" -type f \( -name 'masterdnsvpn-client*' -o -name 'MasterDnsVPN_Client*' -o -name 'masterdns*' \) ! -name '*.toml*' ! -name '*.txt' ! -name '*.md' | head -n1 || true)"
 if [[ -z "${BIN_PATH}" ]]; then
-    BIN_PATH="$(find "${EXTRACT_DIR}" -type f -executable | head -n1 || true)"
+    BIN_PATH="$(find "${EXTRACT_DIR}" -type f \( -perm -111 -o -name '*.exe' \) | head -n1 || true)"
 fi
 [[ -n "${BIN_PATH}" ]] || die "Could not locate client binary inside archive."
 

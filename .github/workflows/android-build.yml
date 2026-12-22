@@ -47,8 +47,18 @@ jobs:
       - name: Rust Dependency Cache
         uses: Swatinem/rust-cache@v2
 
+      - name: Cache cargo-ndk
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/cargo-ndk
+          key: ${{ runner.os }}-cargo-ndk-v1
+
       - name: Install cargo-ndk
-        uses: taiki-e/install-action@cargo-ndk
+        run: |
+          if ! command -v cargo-ndk >/dev/null 2>&1; then
+            cargo install cargo-ndk --locked
+          fi
+          cargo-ndk --version
 
       - name: Resolve Android NDK Path
         run: |
@@ -103,5 +113,7 @@ jobs:
       - name: Attach APK to GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         with:
           files: dist/mewser-android-arm64-debug.apk
