@@ -1,16 +1,25 @@
-# Mewser v2
+# Mewser
 
-Mewser v2 is a text-first resilient browsing daemon and offline web UI designed to run over [MasterDnsVPN](https://github.com/masterking32/MasterDnsVPN) DNS tunnels. On Android, it runs as a Foreground Service with Chrome Custom Tabs and does **not** occupy the OS VPN slot.
+Mewser is a text-first resilient browsing daemon and offline web UI built for constrained and filtered networks. On Android, it runs as a Foreground Service with Chrome Custom Tabs and does **not** occupy the OS VPN slot.
 
 > **Legacy v0.1.3 GTK Desktop Browser:** Archived on branch `legacy/v0.1-gtk` and tag `v0.1.3-legacy-gtk`.
+
+## Highlights (v0.3.0)
+
+- **Three Connection Modes:** Bundled **[MasterDnsVPN](https://github.com/masterking32/MasterDnsVPN)** DNS tunnel (`SOCKS5` / `Fixed-TCP`), **Custom Proxy** (`socks5h://`, `socks5://`, `http://`, `https://` with optional auth), and **Direct HTTPS**.
+- **Multi-Profile & Auto-Failover:** Named server profiles, quick header switcher across all pages, optional fallback failover across `Direct`/`Custom Proxy` profiles, and one-click **`mewser://v1/...`** import/export links.
+- **Live DNS Resolver Scanner:** Native RFC 1035 + EDNS0 UDP scanner inside Settings with IPv4 CIDR expansion, RTT & packet-loss measurement, `.invalid.` hijack detection, tunnel-domain probing, and one-click healthy resolver apply.
+- **Smart Bilingual Reader:** `dir="auto"` for Persian/Arabic RTL and English LTR, collapsible Table of Contents, reading-time estimate, font-size and width controls, and keyboard shortcuts (`/`, `Esc`, `b`, `-`, `=`).
+- **Bandwidth Visibility & Offline Library:** Live `zstd` savings stats bar, offline saved articles (`/bookmarks/{id}` works even disconnected), quick `site:` filter chips, recent searches, and installable PWA manifest.
+- **On-Demand Image Proxy:** Zero-auto-load reader image cards under strict CSP (`img-src 'self' blob: data:`); clicking **Load Image** (or **Load All Images**) fetches pure-Rust downscaled baseline JPEG over the tunnel.
 
 ## Architecture
 
 ```text
-User Browser / Android Custom Tab
-  -> 127.0.0.1 Local Daemon (mewser-daemon + embedded offline web-ui/)
-  -> MasterDNS Tunnel (SOCKS5 / Fixed-TCP)
-  -> mewser-gateway (VPS: /extract, /search with zstd compression)
+User Browser / Android Custom Tab (PWA-ready offline web-ui/)
+  -> 127.0.0.1 Local Daemon (mewser-daemon)
+  -> MasterDNS Tunnel | Custom Proxy | Direct HTTPS
+  -> mewser-gateway (VPS: /extract, /search, /image with zstd + JPEG compression)
   -> Internet
 ```
 
@@ -18,107 +27,102 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for details and [AGENTS.md](AGENTS.md) fo
 
 | Crate | Type | Role |
 |---|---|---|
-| `mewser-proto` | lib | Shared wire types and streaming `zstd` JSON codec |
-| `mewser-core` | lib | `reqwest` (`rustls-tls` + `socks`) gateway client, SSRF/redaction helpers, atomic config, `MasterDnsController` |
-| `mewser-daemon` | lib | Loopback-only `axum` daemon, embedded `web-ui/`, one-time auth bootstrap, SSE events |
-| `mewser-gateway` | bin (`mewser-gateway`) | VPS `/health`, `/extract` (`scraper`), and `/search` (SearXNG / DuckDuckGo HTML) service |
+| `mewser-proto` | lib | Shared wire types, `ImageRequest`, and streaming `zstd` JSON codec |
+| `mewser-core` | lib | Multi-backend gateway client, `FetchMetrics`, `mewser://` codec, bookmarks, UDP DNS scanner, `MasterDnsController` |
+| `mewser-daemon` | lib | Loopback-only `axum` daemon, embedded `web-ui/`, auth/CSRF, SSE events, offline bookmarks & image proxy |
+| `mewser-gateway` | bin (`mewser-gateway`) | VPS `/health`, `/extract`, `/search` (SearXNG / DuckDuckGo), and pure-Rust `/image` transcoder |
 | `mewser-runner` | bin (`mewser`) | Cross-platform CLI runner starting `mewser-daemon` and opening the default browser |
 | `mewser-android-ffi` | `rlib` + `cdylib` (`libmewser_android.so`) | JNI bridge hosted by the Kotlin Foreground Service wrapper in `android/` |
 
 ### Localhost Security Model
 
-- The daemon refuses to bind non-loopback addresses.
-- Startup prints a one-time `/auth?t=<token>` URL exchanged for an `HttpOnly; SameSite=Lax` session cookie (`mewser_session`).
-- All routes validate the `Host` header (`127.0.0.1:<port>` or `localhost:<port>`); `POST /api/*` routes also enforce `Origin` / `Sec-Fetch-Site` checks.
-- Untrusted HTML and search results are escaped before rendering, and secrets are redacted in `Debug` output and logs.
+- Refuses to bind non-loopback addresses.
+- Startup prints a one-time `/auth?t=<token>` URL exchanged for an `HttpOnly; SameSite=Lax` cookie (`mewser_session`).
+- Enforces `Host` validation (`127.0.0.1:<port>` / `localhost:<port>`) on all routes and `Origin` / `Sec-Fetch-Site` CSRF checks on mutating `/api/*` routes.
+- Escapes all untrusted HTML/text, enforces strict reader CSP blocking direct external image loads, and redacts secrets in `Debug` output and logs.
 
 ---
 
 ## Client Quick Start
 
-Download the latest `v0.2.0` package from **[GitHub Releases](https://github.com/arshiacomplus/Mewser/releases)**:
+Download the latest release from **[GitHub Releases](https://github.com/arshiacomplus/Mewser/releases)**:
 
 - **Android (`arm64-v8a`):** Install `mewser-android-arm64-debug.apk` (bundles `libmewser_android.so` and `libmasterdns.so`). Open the app, grant notification permission, and tap **Start / Open Mewser**.
 - **Linux (`x86_64`):** Extract `mewser-linux-x86_64.tar.gz` and run `./mewser` (`masterdns-client` is bundled beside it).
 - **Windows (`x86_64`):** Extract `mewser-windows-x86_64.zip` and run `mewser.exe` (`masterdns-client.exe` is bundled beside it).
 - **macOS (`arm64` / `x86_64`):** Extract the matching `.tar.gz` and run `./mewser` (run `xattr -d com.apple.quarantine mewser masterdns-client` if Gatekeeper blocks unsigned binaries).
 
-Open **Settings** (`/settings`), paste the values printed by the server installer below, click **Save Settings**, then **Connect**.
+Open **Settings** (`/settings`), paste the **`mewser://v1/...`** import link printed by the server installer, click **Import**, then **Connect**.
 
 ---
 
-## Server Deployment (Full Stack — One Command)
+## Server Deployment
 
-Installs both **`mewser-gateway`** and **`MasterDnsVPN` server** as `systemd` services on a Linux VPS.
+By default, `--mode systemd` downloads the prebuilt `mewser-gateway` release binary (`amd64` / `arm64`, SHA-256 verified) in seconds — no `git`, `rustup`, or `gcc` required. Pass `--from-source` to compile locally instead.
 
-### Step 1: Configure DNS Records
+### 1. Full Stack: MasterDNS + Gateway (One Command)
 
-Create two records in your DNS provider (if using Cloudflare, set the `A` record to **DNS Only**, grey cloud):
+First create DNS records (Cloudflare `A` record set to **DNS Only**, grey cloud):
 
 | Type | Name | Value |
 |---|---|---|
 | `A` | `ns1.example.com` | `<VPS_PUBLIC_IP>` |
 | `NS` | `t.example.com` | `ns1.example.com` |
 
-### Step 2: Run the Installer
-
-**Fixed-TCP mode (Recommended for dedicated/public Mewser servers):**
-Locks the MasterDNS server strictly to forwarding into `127.0.0.1:4040`, leaving zero open SOCKS5 proxy surface even if tunnel keys leak.
-
 ```bash
+# Fixed-TCP mode (recommended: locks MasterDNS strictly to 127.0.0.1:4040)
 curl -fsSL https://raw.githubusercontent.com/arshiacomplus/Mewser/main/scripts/install-gateway.sh \
   | sudo bash -s -- --with-masterdns --domain t.example.com --tunnel tcp
-```
 
-**SOCKS5 mode (Personal multi-purpose server):**
-Useful if you also want to reuse the same MasterDnsVPN server as a general SOCKS5 tunnel. Binds `mewser-gateway` to the VPS primary IPv4 and locks port `4040` to loopback (`lo`) via persistent `iptables` rules.
-
-```bash
+# SOCKS5 mode (locks port 4040 to loopback `lo` via persistent iptables rules)
 curl -fsSL https://raw.githubusercontent.com/arshiacomplus/Mewser/main/scripts/install-gateway.sh \
   | sudo bash -s -- --with-masterdns --domain t.example.com --tunnel socks5
 ```
 
-Pass `--encryption-method <0..5>` (default `1` = XOR) or `--mode docker` (adds SearXNG multi-engine search) as needed. At the end, the installer prints a copy-pasteable **Mewser Client Settings** block (`Tunnel Domain`, `Encryption Method`, `Encryption Key`, `Transport Mode`, `Gateway Endpoint`, and `Gateway Auth Token`).
-
-### Step 3: Firewall
-
-Allow DNS tunnel traffic on UDP port `53` and keep TCP port `4040` closed to the internet:
+Allow UDP port `53` and keep TCP port `4040` closed:
 
 ```bash
 sudo ufw allow 53/udp
 ```
 
----
+### 2. Standalone HTTPS Gateway (Direct HTTPS / Custom Proxy)
 
-## Server Deployment (Gateway-Only)
-
-If you already run a `MasterDnsVPN` server, omit `--with-masterdns`:
+Installs `mewser-gateway` on `127.0.0.1:4040` behind **Caddy** with automatic TLS certificates and prints a ready-to-paste `mewser://v1/...` Direct HTTPS link:
 
 ```bash
-# Native systemd (lightweight, DuckDuckGo search, no Docker)
+curl -fsSL https://raw.githubusercontent.com/arshiacomplus/Mewser/main/scripts/install-gateway.sh \
+  | sudo bash -s -- --tls-domain gw.example.com
+```
+
+Allow HTTP/HTTPS for Caddy and keep TCP port `4040` closed:
+
+```bash
+sudo ufw allow 80,443/tcp
+```
+
+### 3. Gateway-Only (Existing MasterDNS Server or Docker + SearXNG)
+
+```bash
+# Native systemd (prebuilt binary, DuckDuckGo search, ~15MB RAM)
 curl -fsSL https://raw.githubusercontent.com/arshiacomplus/Mewser/main/scripts/install-gateway.sh \
   | sudo bash -s -- --mode systemd --tunnel socks5
 
-# Docker Compose (mewser-gateway + private SearXNG)
+# Build from source instead of prebuilt binary
+curl -fsSL https://raw.githubusercontent.com/arshiacomplus/Mewser/main/scripts/install-gateway.sh \
+  | sudo bash -s -- --mode systemd --tunnel tcp --from-source
+
+# Docker Compose (mewser-gateway + private SearXNG multi-engine search)
 curl -fsSL https://raw.githubusercontent.com/arshiacomplus/Mewser/main/scripts/install-gateway.sh \
   | sudo bash -s -- --mode docker --tunnel socks5
 ```
 
-Or run Docker Compose manually from `deploy/gateway/`:
-
-```bash
-cd deploy/gateway
-cp .env.example .env
-# Set MEWSER_GATEWAY_AUTH_TOKEN=$(openssl rand -hex 32) in .env
-# Replace server.secret_key in searxng/settings.yml before deploying
-docker compose up -d --build
-```
+At the end of every install mode, the script prints a copy-pasteable **`mewser://v1/...`** Import Link for one-click client setup.
 
 ---
 
 ## Troubleshooting
 
-- **UDP port 53 already in use (`systemd-resolved`):**
+- **UDP port 53 occupied (`systemd-resolved`):**
   ```bash
   sudo mkdir -p /etc/systemd/resolved.conf.d
   printf '[Resolve]\nDNSStubListener=no\n' | sudo tee /etc/systemd/resolved.conf.d/disable-stub.conf
@@ -127,7 +131,7 @@ docker compose up -d --build
   ```
 - **Check service status & logs:**
   ```bash
-  sudo systemctl status mewser-gateway masterdns-server
+  sudo systemctl status mewser-gateway masterdns-server caddy
   sudo journalctl -u mewser-gateway -u masterdns-server -f
   ```
 - **Verify DNS delegation:**
