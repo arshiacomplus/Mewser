@@ -5,6 +5,7 @@ pub mod error;
 pub mod renderer;
 pub mod routes_api;
 pub mod routes_pages;
+pub mod routes_profiles;
 pub mod server;
 pub mod state;
 

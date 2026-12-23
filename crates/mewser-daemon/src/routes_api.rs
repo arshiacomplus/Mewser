@@ -5,7 +5,7 @@ use std::time::Duration;
 use axum::extract::State;
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::Json;
-use mewser_core::{save_config, CoreConfig, MasterDnsProfile, TunnelState};
+use mewser_core::{save_config, ConnectionBackend, CoreConfig, Profile, TunnelState};
 use serde::{Deserialize, Serialize};
 use tokio_stream::wrappers::{BroadcastStream, WatchStream};
 use tokio_stream::StreamExt;
@@ -18,16 +18,20 @@ const DEFAULT_READY_TIMEOUT: Duration = Duration::from_secs(10);
 #[derive(Serialize)]
 pub struct StatusResponse {
     pub tunnel_state: TunnelState,
-    pub selected_profile_id: Option<String>,
+    pub active_profile_id: Option<String>,
+    pub active_backend: Option<String>,
+    pub auto_failover: bool,
     pub has_gateway_token: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ConfigPayload {
     #[serde(default)]
-    pub selected_profile_id: Option<String>,
+    pub active_profile_id: Option<String>,
     #[serde(default)]
-    pub profiles: Vec<MasterDnsProfile>,
+    pub profiles: Vec<Profile>,
+    #[serde(default)]
+    pub auto_failover: Option<bool>,
     #[serde(default)]
     pub gateway_auth_token: Option<String>,
     #[serde(default)]
@@ -38,15 +42,7 @@ pub struct ConfigPayload {
 
 pub async fn status_handler(State(state): State<Arc<DaemonState>>) -> Json<StatusResponse> {
     let cfg = state.config.read().await;
-    let has_gateway_token = cfg
-        .gateway_auth_token
-        .as_deref()
-        .is_some_and(|t| !t.is_empty());
-    Json(StatusResponse {
-        tunnel_state: state.controller.current_state(),
-        selected_profile_id: cfg.selected_profile_id.clone(),
-        has_gateway_token,
-    })
+    Json(build_status(&state, &cfg))
 }
 
 pub async fn get_config_handler(State(state): State<Arc<DaemonState>>) -> Json<ConfigPayload> {
@@ -69,39 +65,70 @@ pub async fn post_config_handler(
 pub async fn connect_handler(
     State(state): State<Arc<DaemonState>>,
 ) -> Result<Json<StatusResponse>, DaemonError> {
-    let Some(binary_path) = state.masterdns_binary.clone() else {
-        return Err(DaemonError::BadRequest(
-            "MasterDNS binary path is not configured".into(),
-        ));
-    };
     let (cfg, profile) = state.active_profile().await?;
-    let mut extra_secrets = Vec::new();
-    if let Some(tok) = &cfg.gateway_auth_token {
-        if !tok.is_empty() {
-            extra_secrets.push(tok.clone());
+
+    match &profile.backend {
+        ConnectionBackend::MasterDns { .. } => {
+            let Some(binary_path) = state.masterdns_binary.clone() else {
+                return Err(DaemonError::BadRequest(
+                    "MasterDNS binary path is not configured".into(),
+                ));
+            };
+            let mdns = profile
+                .as_masterdns()
+                .ok_or_else(|| DaemonError::Config("invalid MasterDNS profile".into()))?;
+            let mut extra_secrets = Vec::new();
+            if let Some(tok) = profile.effective_auth_token(cfg.gateway_auth_token.as_deref()) {
+                extra_secrets.push(tok);
+            }
+            let runtime_dir = state.config_path.parent().map(|p| p.join("run"));
+            state
+                .controller
+                .start_profile(
+                    binary_path,
+                    &mdns,
+                    DEFAULT_READY_TIMEOUT,
+                    &extra_secrets,
+                    runtime_dir.as_deref(),
+                )
+                .await?;
+
+            let client = state.build_gateway_client_for(&cfg, &profile)?;
+            if let Err(err) = client.health().await {
+                let msg = format!("gateway health check failed: {err}");
+                state
+                    .controller
+                    .set_external_state(TunnelState::Failed(msg.clone()));
+                return Err(DaemonError::Core(err));
+            }
+        }
+        ConnectionBackend::CustomProxy { .. } | ConnectionBackend::Direct { .. } => {
+            state.controller.stop().await?;
+            state.controller.set_external_state(TunnelState::Starting);
+            let client = match state.build_gateway_client_for(&cfg, &profile) {
+                Ok(c) => c,
+                Err(err) => {
+                    state
+                        .controller
+                        .set_external_state(TunnelState::Failed(err.to_string()));
+                    return Err(err);
+                }
+            };
+            let label = format!("{} ({})", profile.name, client.base_url());
+            if let Err(err) = client.health().await {
+                let msg = err.to_string();
+                state
+                    .controller
+                    .set_external_state(TunnelState::Failed(msg));
+                return Err(DaemonError::Core(err));
+            }
+            state
+                .controller
+                .set_external_state(TunnelState::ConnectedExternal { label });
         }
     }
 
-    let runtime_dir = state.config_path.parent().map(|p| p.join("run"));
-    state
-        .controller
-        .start_profile(
-            binary_path,
-            &profile,
-            DEFAULT_READY_TIMEOUT,
-            &extra_secrets,
-            runtime_dir.as_deref(),
-        )
-        .await?;
-
-    Ok(Json(StatusResponse {
-        tunnel_state: state.controller.current_state(),
-        selected_profile_id: cfg.selected_profile_id,
-        has_gateway_token: cfg
-            .gateway_auth_token
-            .as_deref()
-            .is_some_and(|t| !t.is_empty()),
-    }))
+    Ok(Json(build_status(&state, &cfg)))
 }
 
 pub async fn disconnect_handler(
@@ -109,14 +136,7 @@ pub async fn disconnect_handler(
 ) -> Result<Json<StatusResponse>, DaemonError> {
     state.controller.stop().await?;
     let cfg = state.config.read().await;
-    Ok(Json(StatusResponse {
-        tunnel_state: state.controller.current_state(),
-        selected_profile_id: cfg.selected_profile_id.clone(),
-        has_gateway_token: cfg
-            .gateway_auth_token
-            .as_deref()
-            .is_some_and(|t| !t.is_empty()),
-    }))
+    Ok(Json(build_status(&state, &cfg)))
 }
 
 pub async fn events_handler(
@@ -140,10 +160,29 @@ pub async fn events_handler(
     Sse::new(state_stream.merge(log_stream)).keep_alive(KeepAlive::default())
 }
 
+fn build_status(state: &DaemonState, cfg: &CoreConfig) -> StatusResponse {
+    let active = cfg
+        .active_profile_id
+        .as_deref()
+        .and_then(|id| cfg.profiles.iter().find(|p| p.id == id))
+        .or_else(|| cfg.profiles.first());
+    let has_gateway_token = active
+        .and_then(|p| p.effective_auth_token(cfg.gateway_auth_token.as_deref()))
+        .is_some();
+    StatusResponse {
+        tunnel_state: state.controller.current_state(),
+        active_profile_id: cfg.active_profile_id.clone(),
+        active_backend: active.map(|p| p.backend_kind().to_string()),
+        auto_failover: cfg.auto_failover,
+        has_gateway_token,
+    }
+}
+
 fn config_to_payload(cfg: &CoreConfig) -> ConfigPayload {
     ConfigPayload {
-        selected_profile_id: cfg.selected_profile_id.clone(),
+        active_profile_id: cfg.active_profile_id.clone(),
         profiles: cfg.profiles.clone(),
+        auto_failover: Some(cfg.auto_failover),
         gateway_auth_token: cfg.gateway_auth_token.clone(),
         timeout_secs: Some(cfg.timeout_secs),
         max_response_bytes: Some(cfg.max_response_bytes),
@@ -155,10 +194,15 @@ fn merge_config(existing: &CoreConfig, incoming: ConfigPayload) -> CoreConfig {
         .gateway_auth_token
         .map(|tok| tok.trim().to_string())
         .filter(|tok| !tok.is_empty());
+    let mut active_profile_id = incoming.active_profile_id;
+    if active_profile_id.is_none() {
+        active_profile_id = incoming.profiles.first().map(|p| p.id.clone());
+    }
 
     CoreConfig {
-        selected_profile_id: incoming.selected_profile_id,
+        active_profile_id,
         profiles: incoming.profiles,
+        auto_failover: incoming.auto_failover.unwrap_or(existing.auto_failover),
         gateway_auth_token,
         timeout_secs: incoming
             .timeout_secs

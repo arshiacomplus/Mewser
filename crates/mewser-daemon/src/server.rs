@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use axum::middleware;
-use axum::routing::{get, post};
+use axum::routing::{delete, get, post};
 use axum::Router;
 use mewser_core::{load_config, CoreConfig, CoreError, MasterDnsController};
 use tokio::net::TcpListener;
@@ -19,6 +19,10 @@ use crate::routes_api::{
 };
 use crate::routes_pages::{
     asset_handler, go_handler, home_handler, read_handler, search_handler, settings_handler,
+};
+use crate::routes_profiles::{
+    delete_profile_handler, export_uri_handler, import_uri_handler, list_profiles_handler,
+    select_profile_handler, upsert_profile_handler,
 };
 use crate::state::DaemonState;
 
@@ -116,6 +120,14 @@ pub async fn start_daemon(config: DaemonConfig) -> Result<DaemonHandle, DaemonEr
             "/api/config",
             get(get_config_handler).post(post_config_handler),
         )
+        .route(
+            "/api/profiles",
+            get(list_profiles_handler).post(upsert_profile_handler),
+        )
+        .route("/api/profiles/select", post(select_profile_handler))
+        .route("/api/profiles/{id}", delete(delete_profile_handler))
+        .route("/api/profile/import-uri", post(import_uri_handler))
+        .route("/api/profile/export-uri", get(export_uri_handler))
         .route("/api/tunnel/connect", post(connect_handler))
         .route("/api/tunnel/disconnect", post(disconnect_handler))
         .route("/api/events", get(events_handler))

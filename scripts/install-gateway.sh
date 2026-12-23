@@ -607,6 +607,107 @@ EOF
     fi
 fi
 
+build_share_uri() {
+    local json=""
+    if command -v python3 >/dev/null 2>&1; then
+        json="$(
+            WITH_MASTERDNS="${WITH_MASTERDNS}" \
+            MASTERDNS_DOMAIN="${MASTERDNS_DOMAIN:-}" \
+            ENCRYPTION_METHOD="${ENCRYPTION_METHOD:-1}" \
+            MASTERDNS_ENC_KEY="${MASTERDNS_ENC_KEY:-}" \
+            TUNNEL="${TUNNEL}" \
+            BIND_PORT="${BIND_PORT}" \
+            HEALTH_ADDR="${HEALTH_ADDR}" \
+            AUTH_TOKEN="${AUTH_TOKEN:-}" \
+            python3 - <<'PY'
+import base64, json, os
+
+with_mdns = os.environ["WITH_MASTERDNS"] == "1"
+tunnel = os.environ["TUNNEL"]
+health_addr = os.environ["HEALTH_ADDR"]
+bind_port = int(os.environ["BIND_PORT"])
+auth_token = os.environ.get("AUTH_TOKEN", "").strip()
+
+if with_mdns:
+    domain = os.environ["MASTERDNS_DOMAIN"]
+    if tunnel == "tcp":
+        transport = {"type": "fixed_tcp", "endpoint": f"127.0.0.1:{bind_port}"}
+    else:
+        transport = {
+            "type": "socks5",
+            "proxy_addr": "127.0.0.1:1080",
+            "gateway_endpoint": health_addr,
+        }
+    payload = {
+        "name": domain,
+        "backend": {
+            "type": "masterdns",
+            "domain": domain,
+            "resolvers": ["1.1.1.1:53", "8.8.8.8:53"],
+            "encryption_method": int(os.environ["ENCRYPTION_METHOD"]),
+            "encryption_key": os.environ["MASTERDNS_ENC_KEY"],
+            "transport": transport,
+        },
+    }
+else:
+    payload = {
+        "name": f"Gateway ({health_addr})",
+        "backend": {
+            "type": "direct",
+            "gateway_endpoint": f"http://{health_addr}",
+        },
+    }
+
+if auth_token:
+    payload["gateway_auth_token"] = auth_token
+
+raw = json.dumps(payload, separators=(",", ":")).encode("utf-8")
+b64 = base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+print(f"mewser://v1/{b64}")
+PY
+        )"
+        printf '%s\n' "${json}"
+        return 0
+    fi
+
+    json_escape() {
+        local s="$1"
+        s="${s//\\/\\\\}"
+        s="${s//\"/\\\"}"
+        s="${s//$'\n'/\\n}"
+        s="${s//$'\r'/\\r}"
+        s="${s//$'\t'/\\t}"
+        printf '%s' "${s}"
+    }
+
+    local tok_part=""
+    if [[ -n "${AUTH_TOKEN:-}" ]]; then
+        tok_part=",\"gateway_auth_token\":\"$(json_escape "${AUTH_TOKEN}")\""
+    fi
+
+    if [[ "${WITH_MASTERDNS}" -eq 1 ]]; then
+        local dom_esc key_esc transport_json
+        dom_esc="$(json_escape "${MASTERDNS_DOMAIN}")"
+        key_esc="$(json_escape "${MASTERDNS_ENC_KEY}")"
+        if [[ "${TUNNEL}" == "tcp" ]]; then
+            transport_json="{\"type\":\"fixed_tcp\",\"endpoint\":\"127.0.0.1:${BIND_PORT}\"}"
+        else
+            transport_json="{\"type\":\"socks5\",\"proxy_addr\":\"127.0.0.1:1080\",\"gateway_endpoint\":\"$(json_escape "${HEALTH_ADDR}")\"}"
+        fi
+        json="{\"name\":\"${dom_esc}\",\"backend\":{\"type\":\"masterdns\",\"domain\":\"${dom_esc}\",\"resolvers\":[\"1.1.1.1:53\",\"8.8.8.8:53\"],\"encryption_method\":${ENCRYPTION_METHOD},\"encryption_key\":\"${key_esc}\",\"transport\":${transport_json}}${tok_part}}"
+    else
+        local addr_esc
+        addr_esc="$(json_escape "${HEALTH_ADDR}")"
+        json="{\"name\":\"Gateway (${addr_esc})\",\"backend\":{\"type\":\"direct\",\"gateway_endpoint\":\"http://${addr_esc}\"}${tok_part}}"
+    fi
+
+    local b64
+    b64="$(printf '%s' "${json}" | base64 | tr -d '\r\n' | tr '+/' '-_' | tr -d '=')"
+    printf 'mewser://v1/%s\n' "${b64}"
+}
+
+SHARE_URI="$(build_share_uri)"
+
 if [[ "${WITH_MASTERDNS}" -eq 1 ]]; then
     CLIENT_TRANSPORT="SOCKS5"
     if [[ "${TUNNEL}" == "tcp" ]]; then
@@ -623,6 +724,9 @@ if [[ "${WITH_MASTERDNS}" -eq 1 ]]; then
   Transport Mode:    ${CLIENT_TRANSPORT}
   Gateway Endpoint:  ${HEALTH_ADDR}
   Gateway Auth Token:${AUTH_TOKEN:+ ${AUTH_TOKEN}}
+
+  Import Link (paste in Mewser Settings -> Import mewser:// Link):
+    ${SHARE_URI}
 EOF
     if [[ "${MASTERDNS_START_OK}" -ne 1 ]]; then
         echo "  NOTE: masterdns-server.service did not start cleanly (see warning above)."
@@ -638,8 +742,11 @@ else
   Gateway Endpoint: ${HEALTH_ADDR}
   Auth Token:       ${AUTH_TOKEN}
 
-  Paste the Tunnel Mode, Gateway Endpoint, and Auth Token above
-  into Mewser's /settings page.
+  Import Link (paste in Mewser Settings -> Import mewser:// Link):
+    ${SHARE_URI}
+
+  Paste the Import Link above into Mewser's /settings page to
+  configure this server in one click.
 EOF
 fi
 

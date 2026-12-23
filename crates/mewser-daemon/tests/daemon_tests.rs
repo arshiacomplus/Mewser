@@ -4,13 +4,15 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use axum::http::header::{CONTENT_ENCODING, CONTENT_TYPE, SET_COOKIE};
 use axum::http::StatusCode;
-use axum::routing::post;
-use axum::Router;
-use mewser_core::{load_config, save_config, CoreConfig, MasterDnsProfile, TunnelTransport};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use mewser_core::{
+    load_config, save_config, ConnectionBackend, CoreConfig, Profile, TunnelTransport,
+};
 use mewser_daemon::{start_daemon, DaemonConfig, DaemonError};
 use mewser_proto::{
-    encode_zstd_json, ContentBlock, ExtractedPage, HeadingItem, LinkItem, SearchResponse,
-    SearchResultItem, DEFAULT_ZSTD_LEVEL,
+    encode_zstd_json, ContentBlock, ExtractedPage, HeadingItem, HealthResponse, LinkItem,
+    SearchResponse, SearchResultItem, DEFAULT_ZSTD_LEVEL,
 };
 use serde_json::json;
 use tokio::net::TcpListener;
@@ -31,6 +33,15 @@ fn unique_temp_dir(label: &str) -> PathBuf {
 
 async fn spawn_mock_gateway() -> SocketAddr {
     let app = Router::new()
+        .route(
+            "/health",
+            get(|| async {
+                Json(HealthResponse {
+                    status: "ok".into(),
+                    version: "0.2.0".into(),
+                })
+            }),
+        )
         .route(
             "/search",
             post(|| async {
@@ -101,17 +112,21 @@ async fn spawn_mock_gateway() -> SocketAddr {
 
 fn seed_config(path: &std::path::Path, gw_addr: SocketAddr) {
     let cfg = CoreConfig {
-        selected_profile_id: Some("p1".into()),
-        profiles: vec![MasterDnsProfile {
+        active_profile_id: Some("p1".into()),
+        profiles: vec![Profile {
             id: "p1".into(),
             name: "Local".into(),
-            domain: "t.example.org".into(),
-            resolvers: vec!["1.1.1.1:53".into()],
-            encryption_method: 1,
-            encryption_key: ENC_KEY.into(),
-            transport: TunnelTransport::FixedTcp { endpoint: gw_addr },
-            extra_args: vec![],
+            backend: ConnectionBackend::MasterDns {
+                domain: "t.example.org".into(),
+                resolvers: vec!["1.1.1.1:53".into()],
+                encryption_method: 1,
+                encryption_key: ENC_KEY.into(),
+                transport: TunnelTransport::FixedTcp { endpoint: gw_addr },
+                extra_args: vec![],
+            },
+            gateway_auth_token: Some(GW_TOKEN.into()),
         }],
+        auto_failover: false,
         gateway_auth_token: Some(GW_TOKEN.into()),
         timeout_secs: 5,
         ..CoreConfig::default()
@@ -136,7 +151,7 @@ async fn rejects_non_loopback_bind_addr() {
 }
 
 #[tokio::test]
-async fn enforces_security_renders_ui_streams_sse_and_masks_config() {
+async fn enforces_security_renders_ui_streams_sse_and_persists_config() {
     let dir = unique_temp_dir("e2e");
     let config_path = dir.join("config.json");
     let gw_addr = spawn_mock_gateway().await;
@@ -289,7 +304,7 @@ async fn enforces_security_renders_ui_streams_sse_and_masks_config() {
     let mut payload: serde_json::Value = serde_json::from_str(&text).expect("json");
     payload["timeout_secs"] = json!(22);
     payload["gateway_auth_token"] = json!("updated-gw-token");
-    payload["profiles"][0]["encryption_key"] = json!("updated-enc-key");
+    payload["profiles"][0]["backend"]["encryption_key"] = json!("updated-enc-key");
     let resp = client
         .post(format!("{base}/api/config"))
         .header("Cookie", &session_cookie)
@@ -309,7 +324,12 @@ async fn enforces_security_renders_ui_streams_sse_and_masks_config() {
         saved.gateway_auth_token.as_deref(),
         Some("updated-gw-token")
     );
-    assert_eq!(saved.profiles[0].encryption_key, "updated-enc-key");
+    match &saved.profiles[0].backend {
+        ConnectionBackend::MasterDns { encryption_key, .. } => {
+            assert_eq!(encryption_key, "updated-enc-key");
+        }
+        other => panic!("expected MasterDns backend, got {other:?}"),
+    }
 
     daemon.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);

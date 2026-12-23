@@ -19,6 +19,7 @@ mewser-proto = { path = "crates/mewser-proto" }
 mewser-core = { path = "crates/mewser-core" }
 mewser-daemon = { path = "crates/mewser-daemon" }
 axum = "0.8"
+base64 = "0.22"
 clap = { version = "4", features = ["derive", "env"] }
 directories = "6"
 jni = "0.21"

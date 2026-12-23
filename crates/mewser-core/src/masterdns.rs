@@ -26,6 +26,7 @@ pub enum TunnelState {
     Disconnected,
     Starting,
     Connected { endpoint: SocketAddr },
+    ConnectedExternal { label: String },
     Stopping,
     Failed(String),
 }
@@ -90,6 +91,14 @@ impl MasterDnsController {
 
     pub fn subscribe_logs(&self) -> broadcast::Receiver<String> {
         self.logs_tx.subscribe()
+    }
+
+    pub fn emit_log(&self, line: String) {
+        let _ = self.logs_tx.send(line);
+    }
+
+    pub fn set_external_state(&self, state: TunnelState) {
+        self.set_state(state);
     }
 
     pub async fn start_profile(

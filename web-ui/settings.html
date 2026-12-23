@@ -12,6 +12,7 @@
   <header class="topbar">
     <a class="brand" href="/">Mewser</a>
     <div class="topbar-actions">
+      <select class="profile-switcher" aria-label="Active profile" data-profile-switcher hidden></select>
       <span class="status-pill" data-tunnel-status data-state="disconnected">Disconnected</span>
       <button type="button" class="icon-btn" data-theme-toggle>Theme</button>
       <a class="btn" href="/">Home</a>
@@ -19,102 +20,168 @@
   </header>
   <main class="container">
     <section class="panel">
-      <h2>Tunnel Control</h2>
+      <h2>Quick Import / Share</h2>
+      <div class="inline-row">
+        <input id="import-uri-input" type="text" autocomplete="off" placeholder="Paste mewser://v1/... link">
+        <button type="button" id="btn-import-uri" class="btn btn-primary">Import</button>
+        <button type="button" id="btn-export-uri" class="btn">Copy Share Link</button>
+      </div>
+      <div id="share-notice" class="notice" aria-live="polite"></div>
+    </section>
+
+    <section class="panel">
+      <h2>Connection Control</h2>
       <div class="topbar-actions">
         <button type="button" id="btn-connect" class="btn btn-primary">Connect</button>
         <button type="button" id="btn-disconnect" class="btn btn-danger">Disconnect</button>
         <span class="status-pill" data-tunnel-status data-state="disconnected">Disconnected</span>
+        <label class="checkbox-inline">
+          <input id="auto-failover" type="checkbox">
+          Auto-Failover
+        </label>
       </div>
     </section>
 
     <section class="panel">
-      <h2>Profile &amp; Gateway</h2>
+      <div class="panel-header">
+        <h2>Profiles</h2>
+        <div class="topbar-actions">
+          <button type="button" id="btn-new-profile" class="btn">+ New Profile</button>
+          <button type="button" id="btn-delete-profile" class="btn btn-danger">Delete</button>
+        </div>
+      </div>
+
+      <div class="field">
+        <label for="profile-select">Editing Profile</label>
+        <select id="profile-select"></select>
+      </div>
+
       <form id="settings-form">
         <div class="field-grid">
           <div class="field">
+            <label for="profile-name">Profile Name</label>
+            <input id="profile-name" type="text" placeholder="My Server" required>
+          </div>
+          <div class="field">
             <label for="profile-id">Profile ID</label>
-            <input id="profile-id" type="text" placeholder="default">
-          </div>
-          <div class="field">
-            <label for="profile-name">Name</label>
-            <input id="profile-name" type="text" placeholder="Default">
-          </div>
-          <div class="field">
-            <label for="profile-domain">Tunnel Domain</label>
-            <input id="profile-domain" type="text" placeholder="t.example.org">
+            <input id="profile-id" type="text" placeholder="auto-generated">
           </div>
           <div class="field">
             <label for="timeout-secs">Timeout (seconds)</label>
             <input id="timeout-secs" type="number" min="1" max="300" value="30">
           </div>
         </div>
+
         <div class="field">
-          <label for="profile-resolvers">Resolvers (comma-separated)</label>
-          <input id="profile-resolvers" type="text" placeholder="1.1.1.1:53, 8.8.8.8:53">
+          <label for="gateway-token">Gateway Auth Token</label>
+          <input id="gateway-token" type="text" autocomplete="off" placeholder="Gateway bearer token">
         </div>
-        <div class="field-grid">
+
+        <div class="backend-tabs" role="radiogroup" aria-label="Connection backend">
+          <label class="backend-tab">
+            <input type="radio" name="backend-type" value="masterdns" checked>
+            <span>MasterDNS</span>
+          </label>
+          <label class="backend-tab">
+            <input type="radio" name="backend-type" value="custom_proxy">
+            <span>Custom Proxy</span>
+          </label>
+          <label class="backend-tab">
+            <input type="radio" name="backend-type" value="direct">
+            <span>Direct HTTPS</span>
+          </label>
+        </div>
+
+        <div id="backend-masterdns">
+          <div class="field-grid">
+            <div class="field">
+              <label for="profile-domain">Tunnel Domain</label>
+              <input id="profile-domain" type="text" placeholder="t.example.org">
+            </div>
+            <div class="field">
+              <label for="profile-enc-method">Encryption Method</label>
+              <select id="profile-enc-method">
+                <option value="0">0 - None</option>
+                <option value="1" selected>1 - XOR</option>
+                <option value="2">2 - ChaCha20</option>
+                <option value="3">3 - AES-128-GCM</option>
+                <option value="4">4 - AES-192-GCM</option>
+                <option value="5">5 - AES-256-GCM</option>
+              </select>
+            </div>
+          </div>
           <div class="field">
-            <label for="profile-enc-method">Encryption Method</label>
-            <select id="profile-enc-method">
-              <option value="0">0 - None</option>
-              <option value="1" selected>1 - XOR</option>
-              <option value="2">2 - ChaCha20</option>
-              <option value="3">3 - AES-128-GCM</option>
-              <option value="4">4 - AES-192-GCM</option>
-              <option value="5">5 - AES-256-GCM</option>
-            </select>
+            <label for="profile-resolvers">Resolvers (comma-separated)</label>
+            <input id="profile-resolvers" type="text" placeholder="1.1.1.1:53, 8.8.8.8:53">
           </div>
           <div class="field">
             <label for="profile-key">Encryption Key</label>
             <input id="profile-key" type="text" autocomplete="off" placeholder="MasterDNS encryption key">
           </div>
           <div class="field">
-            <label for="gateway-token">Gateway Auth Token</label>
-            <input id="gateway-token" type="text" autocomplete="off" placeholder="Gateway bearer token">
+            <label for="transport-type">Tunnel Transport</label>
+            <select id="transport-type">
+              <option value="fixed_tcp">Fixed TCP</option>
+              <option value="socks5">SOCKS5</option>
+            </select>
           </div>
-        </div>
-        <div class="field">
-          <label for="transport-type">Transport</label>
-          <select id="transport-type">
-            <option value="fixed_tcp">Fixed TCP</option>
-            <option value="socks5">SOCKS5</option>
-          </select>
-        </div>
-        <div id="fixed-fields" class="field">
-          <label for="fixed-endpoint">Gateway Endpoint</label>
-          <input id="fixed-endpoint" type="text" placeholder="127.0.0.1:4040">
-        </div>
-        <div id="socks-fields" hidden>
-          <div class="field-grid">
-            <div class="field">
-              <label for="socks-proxy-addr">SOCKS5 Proxy Addr</label>
-              <input id="socks-proxy-addr" type="text" placeholder="127.0.0.1:1080">
-            </div>
-            <div class="field">
-              <label for="socks-gateway-endpoint">Gateway Endpoint (via SOCKS5)</label>
-              <input id="socks-gateway-endpoint" type="text" placeholder="127.0.0.1:4040">
-            </div>
-            <div class="field">
-              <label for="socks-user">SOCKS5 Username (optional)</label>
-              <input id="socks-user" type="text" autocomplete="off">
-            </div>
-            <div class="field">
-              <label for="socks-pass">SOCKS5 Password (optional)</label>
-              <input id="socks-pass" type="text" autocomplete="off" placeholder="Optional SOCKS5 password">
+          <div id="fixed-fields" class="field">
+            <label for="fixed-endpoint">Gateway Endpoint</label>
+            <input id="fixed-endpoint" type="text" placeholder="127.0.0.1:4040">
+          </div>
+          <div id="socks-fields" hidden>
+            <div class="field-grid">
+              <div class="field">
+                <label for="socks-proxy-addr">SOCKS5 Proxy Addr</label>
+                <input id="socks-proxy-addr" type="text" placeholder="127.0.0.1:1080">
+              </div>
+              <div class="field">
+                <label for="socks-gateway-endpoint">Gateway Endpoint (via SOCKS5)</label>
+                <input id="socks-gateway-endpoint" type="text" placeholder="127.0.0.1:4040">
+              </div>
+              <div class="field">
+                <label for="socks-user">SOCKS5 Username (optional)</label>
+                <input id="socks-user" type="text" autocomplete="off">
+              </div>
+              <div class="field">
+                <label for="socks-pass">SOCKS5 Password (optional)</label>
+                <input id="socks-pass" type="text" autocomplete="off" placeholder="Optional SOCKS5 password">
+              </div>
             </div>
           </div>
+          <div class="field">
+            <label for="profile-args">Extra MasterDNS Args (space-separated)</label>
+            <input id="profile-args" type="text">
+          </div>
         </div>
-        <div class="field">
-          <label for="profile-args">Extra MasterDNS Args (space-separated)</label>
-          <input id="profile-args" type="text">
+
+        <div id="backend-custom-proxy" hidden>
+          <div class="field">
+            <label for="custom-proxy-url">Proxy URL (socks5h://, socks5://, http://, https://)</label>
+            <input id="custom-proxy-url" type="text" autocomplete="off" placeholder="socks5h://127.0.0.1:10808">
+          </div>
+          <div class="field">
+            <label for="custom-gateway-endpoint">Gateway URL / Endpoint</label>
+            <input id="custom-gateway-endpoint" type="text" autocomplete="off" placeholder="https://gw.example.com or 127.0.0.1:4040">
+          </div>
         </div>
-        <button type="submit" class="btn btn-primary">Save Settings</button>
+
+        <div id="backend-direct" hidden>
+          <div class="field">
+            <label for="direct-gateway-endpoint">Gateway URL / Endpoint</label>
+            <input id="direct-gateway-endpoint" type="text" autocomplete="off" placeholder="https://gw.example.com">
+          </div>
+        </div>
+
+        <div class="topbar-actions">
+          <button type="submit" class="btn btn-primary">Save Profile</button>
+        </div>
         <div id="settings-notice" class="notice" aria-live="polite"></div>
       </form>
     </section>
 
     <section class="panel">
-      <h2>Live Tunnel Logs (Redacted)</h2>
+      <h2>Live Logs (Redacted)</h2>
       <pre id="log-output" class="log-box"></pre>
     </section>
   </main>

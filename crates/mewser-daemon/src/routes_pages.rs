@@ -70,27 +70,18 @@ pub async fn search_handler(
         return (StatusCode::SEE_OTHER, [(LOCATION, "/")]).into_response();
     }
 
-    let client = match state.build_gateway_client().await {
-        Ok(c) => c,
-        Err(err) => {
-            return (
-                err.status_code(),
-                Html(render_error_page(
-                    "Configuration Error",
-                    &err.to_string(),
-                    "/settings",
-                )),
-            )
-                .into_response();
-        }
-    };
-
     let req = SearchRequest {
         query: trimmed.to_string(),
         page: query.page.unwrap_or(1).max(1),
         limit: 10,
     };
-    match client.search(&req).await {
+    match state
+        .execute_with_failover(|client| {
+            let req = req.clone();
+            async move { client.search(&req).await }
+        })
+        .await
+    {
         Ok(resp) => Html(render_search_results(&resp, trimmed)).into_response(),
         Err(err) => (
             StatusCode::BAD_GATEWAY,
@@ -128,26 +119,17 @@ pub async fn read_handler(
         }
     }
 
-    let client = match state.build_gateway_client().await {
-        Ok(c) => c,
-        Err(err) => {
-            return (
-                err.status_code(),
-                Html(render_error_page(
-                    "Configuration Error",
-                    &err.to_string(),
-                    "/settings",
-                )),
-            )
-                .into_response();
-        }
-    };
-
     let req = ExtractRequest {
         url: trimmed.to_string(),
         max_chars: None,
     };
-    match client.extract(&req).await {
+    match state
+        .execute_with_failover(|client| {
+            let req = req.clone();
+            async move { client.extract(&req).await }
+        })
+        .await
+    {
         Ok(page) => Html(render_reader_page(&page)).into_response(),
         Err(err) => (
             StatusCode::BAD_GATEWAY,

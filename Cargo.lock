@@ -1015,6 +1015,7 @@ dependencies = [
 name = "mewser-core"
 version = "0.2.0"
 dependencies = [
+ "base64 0.22.1",
  "mewser-proto",
  "reqwest",
  "serde",

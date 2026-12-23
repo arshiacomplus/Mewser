@@ -142,7 +142,11 @@ pub async fn security_middleware(
         return unauthorized_response(&path, is_api);
     }
 
-    if is_api && req.method() == Method::POST && !state.auth.is_allowed_origin(headers) {
+    let is_mutating = matches!(
+        *req.method(),
+        Method::POST | Method::PUT | Method::PATCH | Method::DELETE
+    );
+    if is_api && is_mutating && !state.auth.is_allowed_origin(headers) {
         return forbidden_response("cross-origin request blocked", true);
     }
 

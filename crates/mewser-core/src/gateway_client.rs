@@ -8,8 +8,9 @@ use mewser_proto::{
 use reqwest::header::{ACCEPT_ENCODING, CONTENT_ENCODING, CONTENT_TYPE};
 use reqwest::{Client, Proxy, RequestBuilder, Response};
 use serde::de::DeserializeOwned;
+use url::Url;
 
-use crate::config::TunnelTransport;
+use crate::config::{ConnectionBackend, Profile, TunnelTransport};
 use crate::error::CoreError;
 use crate::security::{redact_secrets, validate_target_url};
 
@@ -57,50 +58,91 @@ impl fmt::Debug for GatewayClient {
 
 impl GatewayClient {
     pub fn new(config: GatewayClientConfig) -> Result<Self, CoreError> {
-        let mut secrets = Vec::new();
-        if let Some(token) = &config.auth_token {
-            if !token.is_empty() {
-                secrets.push(token.clone());
-            }
-        }
+        let (builder, base_url, secrets) =
+            configure_tunnel_transport(config.transport, config.auth_token.as_deref())?;
+        Self::finish(
+            builder,
+            base_url,
+            config.auth_token,
+            config.timeout,
+            config.max_response_bytes,
+            config.allow_loopback_target,
+            secrets,
+        )
+    }
 
-        let mut builder = Client::builder().timeout(config.timeout);
-        let base_url = match config.transport {
-            TunnelTransport::Socks5 {
-                proxy_addr,
-                auth,
+    pub fn from_profile(
+        profile: &Profile,
+        fallback_auth_token: Option<&str>,
+        timeout: Duration,
+        max_response_bytes: usize,
+        allow_loopback_target: bool,
+    ) -> Result<Self, CoreError> {
+        let auth_token = profile.effective_auth_token(fallback_auth_token);
+        let (builder, base_url, secrets) = match &profile.backend {
+            ConnectionBackend::MasterDns { transport, .. } => {
+                configure_tunnel_transport(transport.clone(), auth_token.as_deref())?
+            }
+            ConnectionBackend::CustomProxy {
+                proxy_url,
                 gateway_endpoint,
             } => {
-                let endpoint = normalize_gateway_endpoint(&gateway_endpoint)?;
-                let mut proxy = Proxy::all(format!("socks5h://{proxy_addr}"))
-                    .map_err(|e| CoreError::Config(format!("invalid SOCKS5 proxy: {e}")))?;
-                if let Some(auth) = auth {
-                    if !auth.password.is_empty() {
-                        secrets.push(auth.password.clone());
+                let mut secrets = push_token(Vec::new(), auth_token.as_deref());
+                let parsed_proxy = validate_proxy_url(proxy_url)?;
+                if let Some(pass) = parsed_proxy.password() {
+                    if !pass.is_empty() {
+                        secrets.push(pass.to_string());
                     }
-                    proxy = proxy.basic_auth(&auth.username, &auth.password);
                 }
-                builder = builder.proxy(proxy);
-                format!("http://{endpoint}")
+                let base_url = normalize_gateway_url(gateway_endpoint)?;
+                let proxy = Proxy::all(parsed_proxy.as_str()).map_err(|e| {
+                    CoreError::Config(redact_secrets(&format!("invalid proxy URL: {e}"), &secrets))
+                })?;
+                (Client::builder().proxy(proxy), base_url, secrets)
             }
-            TunnelTransport::FixedTcp { endpoint } => {
-                builder = builder.no_proxy();
-                format!("http://{endpoint}")
+            ConnectionBackend::Direct { gateway_endpoint } => {
+                let secrets = push_token(Vec::new(), auth_token.as_deref());
+                let base_url = normalize_gateway_url(gateway_endpoint)?;
+                (Client::builder().no_proxy(), base_url, secrets)
             }
         };
 
+        Self::finish(
+            builder,
+            base_url,
+            auth_token,
+            timeout,
+            max_response_bytes,
+            allow_loopback_target,
+            secrets,
+        )
+    }
+
+    fn finish(
+        builder: reqwest::ClientBuilder,
+        base_url: String,
+        auth_token: Option<String>,
+        timeout: Duration,
+        max_response_bytes: usize,
+        allow_loopback_target: bool,
+        secrets: Vec<String>,
+    ) -> Result<Self, CoreError> {
         let client = builder
+            .timeout(timeout)
             .build()
             .map_err(|e| CoreError::Tunnel(redact_secrets(&e.to_string(), &secrets)))?;
-
         Ok(Self {
             client,
             base_url,
-            auth_token: config.auth_token,
-            max_response_bytes: config.max_response_bytes,
-            allow_loopback_target: config.allow_loopback_target,
+            auth_token,
+            max_response_bytes,
+            allow_loopback_target,
             secrets,
         })
+    }
+
+    pub fn base_url(&self) -> &str {
+        &self.base_url
     }
 
     pub async fn health(&self) -> Result<HealthResponse, CoreError> {
@@ -195,6 +237,45 @@ impl GatewayClient {
     }
 }
 
+fn configure_tunnel_transport(
+    transport: TunnelTransport,
+    auth_token: Option<&str>,
+) -> Result<(reqwest::ClientBuilder, String, Vec<String>), CoreError> {
+    let mut secrets = push_token(Vec::new(), auth_token);
+    match transport {
+        TunnelTransport::Socks5 {
+            proxy_addr,
+            auth,
+            gateway_endpoint,
+        } => {
+            let base_url = normalize_gateway_url(&gateway_endpoint)?;
+            let mut proxy = Proxy::all(format!("socks5h://{proxy_addr}"))
+                .map_err(|e| CoreError::Config(format!("invalid SOCKS5 proxy: {e}")))?;
+            if let Some(auth) = auth {
+                if !auth.password.is_empty() {
+                    secrets.push(auth.password.clone());
+                }
+                proxy = proxy.basic_auth(&auth.username, &auth.password);
+            }
+            Ok((Client::builder().proxy(proxy), base_url, secrets))
+        }
+        TunnelTransport::FixedTcp { endpoint } => Ok((
+            Client::builder().no_proxy(),
+            format!("http://{endpoint}"),
+            secrets,
+        )),
+    }
+}
+
+fn push_token(mut secrets: Vec<String>, token: Option<&str>) -> Vec<String> {
+    if let Some(tok) = token {
+        if !tok.is_empty() {
+            secrets.push(tok.to_string());
+        }
+    }
+    secrets
+}
+
 fn is_zstd_response(resp: &Response) -> bool {
     resp.headers()
         .get(CONTENT_ENCODING)
@@ -217,18 +298,63 @@ fn decode_body<T: DeserializeOwned>(
     }
 }
 
-fn normalize_gateway_endpoint(raw: &str) -> Result<String, CoreError> {
+pub fn normalize_gateway_url(raw: &str) -> Result<String, CoreError> {
     let trimmed = raw.trim().trim_end_matches('/');
     if trimmed.is_empty() {
         return Err(CoreError::Config("gateway endpoint is empty".into()));
     }
-    if trimmed.contains("://")
-        || trimmed.contains(['/', '?', '#', '@'])
-        || trimmed.chars().any(char::is_whitespace)
-    {
+    if trimmed.chars().any(char::is_whitespace) {
         return Err(CoreError::Config(
-            "gateway endpoint must be host:port without scheme, path, or credentials".into(),
+            "gateway endpoint must not contain whitespace".into(),
         ));
     }
-    Ok(trimmed.to_string())
+    let candidate = if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+        trimmed.to_string()
+    } else {
+        if trimmed.contains("://") {
+            return Err(CoreError::Config(
+                "gateway endpoint scheme must be http or https".into(),
+            ));
+        }
+        format!("http://{trimmed}")
+    };
+    let parsed = Url::parse(&candidate)
+        .map_err(|_| CoreError::Config("invalid gateway endpoint URL".into()))?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err(CoreError::Config(
+            "gateway endpoint scheme must be http or https".into(),
+        ));
+    }
+    if parsed.host_str().is_none_or(str::is_empty) {
+        return Err(CoreError::Config("gateway endpoint is missing host".into()));
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(CoreError::Config(
+            "gateway endpoint must not contain embedded credentials".into(),
+        ));
+    }
+    if parsed.query().is_some() || parsed.fragment().is_some() {
+        return Err(CoreError::Config(
+            "gateway endpoint must not contain query or fragment".into(),
+        ));
+    }
+    Ok(parsed.as_str().trim_end_matches('/').to_string())
+}
+
+pub fn validate_proxy_url(raw: &str) -> Result<Url, CoreError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(CoreError::Config("proxy URL is empty".into()));
+    }
+    let parsed =
+        Url::parse(trimmed).map_err(|_| CoreError::Config("invalid proxy URL syntax".into()))?;
+    if !matches!(parsed.scheme(), "socks5h" | "socks5" | "http" | "https") {
+        return Err(CoreError::Config(
+            "proxy URL scheme must be socks5h, socks5, http, or https".into(),
+        ));
+    }
+    if parsed.host_str().is_none_or(str::is_empty) {
+        return Err(CoreError::Config("proxy URL is missing host".into()));
+    }
+    Ok(parsed)
 }

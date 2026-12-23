@@ -50,6 +50,9 @@
       if (raw.Connected) {
         return { key: "connected", label: "Connected (" + raw.Connected.endpoint + ")" };
       }
+      if (raw.ConnectedExternal) {
+        return { key: "connected", label: "Connected (" + raw.ConnectedExternal.label + ")" };
+      }
       if (raw.Failed) {
         return { key: "failed", label: "Failed: " + raw.Failed };
       }
@@ -89,6 +92,55 @@
     });
   }
 
+  function populateSwitchers(profiles, activeId) {
+    document.querySelectorAll("[data-profile-switcher]").forEach((sel) => {
+      sel.innerHTML = "";
+      if (!profiles || profiles.length === 0) {
+        sel.hidden = true;
+        return;
+      }
+      profiles.forEach((p) => {
+        const opt = document.createElement("option");
+        opt.value = p.id;
+        opt.textContent = p.name || p.id;
+        sel.appendChild(opt);
+      });
+      if (activeId) sel.value = activeId;
+      sel.hidden = false;
+    });
+  }
+
+  function initProfileSwitchers() {
+    const switchers = document.querySelectorAll("[data-profile-switcher]");
+    if (!switchers.length) return;
+    switchers.forEach((sel) => {
+      sel.addEventListener("change", async () => {
+        const id = sel.value;
+        if (!id) return;
+        const res = await fetch("/api/profiles/select", {
+          method: "POST",
+          credentials: "same-origin",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ id }),
+        });
+        if (res.ok) {
+          await fetch("/api/tunnel/connect", {
+            method: "POST",
+            credentials: "same-origin",
+          });
+          document.dispatchEvent(new CustomEvent("mewser:profiles-updated"));
+        }
+      });
+    });
+
+    fetch("/api/profiles", { credentials: "same-origin" })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (data) populateSwitchers(data.profiles, data.active_profile_id);
+      })
+      .catch(() => {});
+  }
+
   function initControls() {
     document.querySelectorAll("[data-theme-toggle]").forEach((btn) => {
       btn.addEventListener("click", () => {
@@ -108,14 +160,34 @@
     });
   }
 
+  function selectedBackend() {
+    const checked = document.querySelector('input[name="backend-type"]:checked');
+    return checked ? checked.value : "masterdns";
+  }
+
+  function setSelectedBackend(type) {
+    const radio = document.querySelector('input[name="backend-type"][value="' + type + '"]');
+    if (radio) radio.checked = true;
+    document.getElementById("backend-masterdns").hidden = type !== "masterdns";
+    document.getElementById("backend-custom-proxy").hidden = type !== "custom_proxy";
+    document.getElementById("backend-direct").hidden = type !== "direct";
+  }
+
   function initSettings() {
     const form = document.getElementById("settings-form");
     if (!form) return;
 
     const notice = document.getElementById("settings-notice");
+    const shareNotice = document.getElementById("share-notice");
+    const profileSelect = document.getElementById("profile-select");
     const transportSel = document.getElementById("transport-type");
     const socksFields = document.getElementById("socks-fields");
     const fixedFields = document.getElementById("fixed-fields");
+    const failoverBox = document.getElementById("auto-failover");
+    let currentCfg = { profiles: [], active_profile_id: null, auto_failover: false, timeout_secs: 30 };
+
+    const setNotice = (msg) => { if (notice) notice.textContent = msg; };
+    const setShareNotice = (msg) => { if (shareNotice) shareNotice.textContent = msg; };
 
     function toggleTransportFields() {
       const isSocks = transportSel.value === "socks5";
@@ -132,141 +204,265 @@
       }
     }
 
-    function setNotice(msg) {
-      if (notice) notice.textContent = msg;
+    function fillForm(profile) {
+      document.getElementById("timeout-secs").value = currentCfg.timeout_secs || 30;
+      if (!profile) {
+        document.getElementById("profile-id").value = "";
+        document.getElementById("profile-name").value = "";
+        document.getElementById("gateway-token").value = "";
+        setSelectedBackend("masterdns");
+        toggleTransportFields();
+        return;
+      }
+      document.getElementById("profile-id").value = profile.id || "";
+      document.getElementById("profile-name").value = profile.name || "";
+      document.getElementById("gateway-token").value =
+        profile.gateway_auth_token || currentCfg.gateway_auth_token || "";
+
+      const b = profile.backend || { type: "direct", gateway_endpoint: "" };
+      setSelectedBackend(b.type || "masterdns");
+      if (b.type === "masterdns") {
+        document.getElementById("profile-domain").value = b.domain || "";
+        document.getElementById("profile-resolvers").value = (b.resolvers || []).join(", ");
+        document.getElementById("profile-enc-method").value = String(
+          b.encryption_method !== undefined ? b.encryption_method : 1
+        );
+        document.getElementById("profile-key").value = b.encryption_key || "";
+        document.getElementById("profile-args").value = (b.extra_args || []).join(" ");
+        const tr = b.transport || { type: "fixed_tcp", endpoint: "127.0.0.1:4040" };
+        transportSel.value = tr.type;
+        if (tr.type === "socks5") {
+          document.getElementById("socks-proxy-addr").value = tr.proxy_addr || "127.0.0.1:1080";
+          document.getElementById("socks-gateway-endpoint").value = tr.gateway_endpoint || "127.0.0.1:4040";
+          document.getElementById("socks-user").value = (tr.auth && tr.auth.username) || "";
+          document.getElementById("socks-pass").value = (tr.auth && tr.auth.password) || "";
+        } else {
+          document.getElementById("fixed-endpoint").value = tr.endpoint || "127.0.0.1:4040";
+        }
+        toggleTransportFields();
+      } else if (b.type === "custom_proxy") {
+        document.getElementById("custom-proxy-url").value = b.proxy_url || "";
+        document.getElementById("custom-gateway-endpoint").value = b.gateway_endpoint || "";
+      } else {
+        document.getElementById("direct-gateway-endpoint").value = b.gateway_endpoint || "";
+      }
     }
 
-    transportSel.addEventListener("change", toggleTransportFields);
-    toggleTransportFields();
+    function refreshProfileSelect() {
+      profileSelect.innerHTML = "";
+      (currentCfg.profiles || []).forEach((p) => {
+        const opt = document.createElement("option");
+        opt.value = p.id;
+        opt.textContent = (p.name || p.id) + " (" + (p.backend ? p.backend.type : "masterdns") + ")";
+        profileSelect.appendChild(opt);
+      });
+      if (currentCfg.active_profile_id) profileSelect.value = currentCfg.active_profile_id;
+      populateSwitchers(currentCfg.profiles, currentCfg.active_profile_id);
+    }
 
-    async function loadConfig() {
+    async function loadConfig(preferredId) {
       const res = await fetch("/api/config", { credentials: "same-origin" });
       if (!res.ok) {
         setNotice("Failed to load config (HTTP " + res.status + ")");
         return;
       }
-      const cfg = await res.json();
+      currentCfg = await res.json();
+      if (failoverBox) failoverBox.checked = Boolean(currentCfg.auto_failover);
+      refreshProfileSelect();
+      const targetId = preferredId || currentCfg.active_profile_id;
       const profile =
-        (cfg.profiles || []).find((p) => p.id === cfg.selected_profile_id) ||
-        (cfg.profiles || [])[0] ||
+        (currentCfg.profiles || []).find((p) => p.id === targetId) ||
+        (currentCfg.profiles || [])[0] ||
         null;
+      if (profile) profileSelect.value = profile.id;
+      fillForm(profile);
+    }
 
-      document.getElementById("gateway-token").value = cfg.gateway_auth_token || "";
-      document.getElementById("timeout-secs").value = cfg.timeout_secs || 30;
-      if (!profile) return;
-
-      document.getElementById("profile-id").value = profile.id || "default";
-      document.getElementById("profile-name").value = profile.name || "Default";
-      document.getElementById("profile-domain").value = profile.domain || "";
-      document.getElementById("profile-resolvers").value = (profile.resolvers || []).join(", ");
-      document.getElementById("profile-enc-method").value = String(
-        profile.encryption_method !== undefined ? profile.encryption_method : 1
-      );
-      document.getElementById("profile-key").value = profile.encryption_key || "";
-      document.getElementById("profile-args").value = (profile.extra_args || []).join(" ");
-
-      const tr = profile.transport || { type: "fixed_tcp", endpoint: "127.0.0.1:4040" };
-      transportSel.value = tr.type;
-      if (tr.type === "socks5") {
-        document.getElementById("socks-proxy-addr").value = tr.proxy_addr || "127.0.0.1:1080";
-        document.getElementById("socks-gateway-endpoint").value = tr.gateway_endpoint || "127.0.0.1:4040";
-        document.getElementById("socks-user").value = (tr.auth && tr.auth.username) || "";
-        document.getElementById("socks-pass").value = (tr.auth && tr.auth.password) || "";
+    function buildProfileFromForm() {
+      const kind = selectedBackend();
+      let backend;
+      if (kind === "masterdns") {
+        let transport;
+        if (transportSel.value === "socks5") {
+          const user = document.getElementById("socks-user").value.trim();
+          const pass = document.getElementById("socks-pass").value;
+          transport = {
+            type: "socks5",
+            proxy_addr: document.getElementById("socks-proxy-addr").value.trim(),
+            auth: user ? { username: user, password: pass } : null,
+            gateway_endpoint: document.getElementById("socks-gateway-endpoint").value.trim(),
+          };
+        } else {
+          transport = {
+            type: "fixed_tcp",
+            endpoint: document.getElementById("fixed-endpoint").value.trim(),
+          };
+        }
+        backend = {
+          type: "masterdns",
+          domain: document.getElementById("profile-domain").value.trim(),
+          resolvers: document.getElementById("profile-resolvers").value.split(",").map((s) => s.trim()).filter(Boolean),
+          encryption_method: parseInt(document.getElementById("profile-enc-method").value, 10) || 0,
+          encryption_key: document.getElementById("profile-key").value,
+          transport,
+          extra_args: document.getElementById("profile-args").value.split(/\s+/).filter(Boolean),
+        };
+      } else if (kind === "custom_proxy") {
+        backend = {
+          type: "custom_proxy",
+          proxy_url: document.getElementById("custom-proxy-url").value.trim(),
+          gateway_endpoint: document.getElementById("custom-gateway-endpoint").value.trim(),
+        };
       } else {
-        document.getElementById("fixed-endpoint").value = tr.endpoint || "127.0.0.1:4040";
+        backend = {
+          type: "direct",
+          gateway_endpoint: document.getElementById("direct-gateway-endpoint").value.trim(),
+        };
       }
-      toggleTransportFields();
+
+      return {
+        id: document.getElementById("profile-id").value.trim(),
+        name: document.getElementById("profile-name").value.trim() || "Default",
+        backend,
+        gateway_auth_token: document.getElementById("gateway-token").value.trim() || null,
+      };
+    }
+
+    document.querySelectorAll('input[name="backend-type"]').forEach((r) => {
+      r.addEventListener("change", () => setSelectedBackend(selectedBackend()));
+    });
+    transportSel.addEventListener("change", toggleTransportFields);
+    profileSelect.addEventListener("change", () => {
+      const p = (currentCfg.profiles || []).find((item) => item.id === profileSelect.value);
+      fillForm(p || null);
+    });
+    document.addEventListener("mewser:profiles-updated", () => loadConfig());
+
+    document.getElementById("btn-new-profile").addEventListener("click", () => {
+      fillForm(null);
+      document.getElementById("profile-name").focus();
+      setNotice("Fill in the new profile fields and click Save Profile.");
+    });
+
+    document.getElementById("btn-delete-profile").addEventListener("click", async () => {
+      const id = profileSelect.value || document.getElementById("profile-id").value.trim();
+      if (!id) return;
+      const res = await fetch("/api/profiles/" + encodeURIComponent(id), {
+        method: "DELETE",
+        credentials: "same-origin",
+      });
+      if (!res.ok) {
+        setNotice("Delete failed: " + (await res.text()));
+        return;
+      }
+      setNotice("Profile deleted.");
+      await loadConfig();
+    });
+
+    if (failoverBox) {
+      failoverBox.addEventListener("change", async () => {
+        const payload = { ...currentCfg, auto_failover: failoverBox.checked };
+        const res = await fetch("/api/config", {
+          method: "POST",
+          credentials: "same-origin",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        setNotice(res.ok ? "Auto-failover updated." : "Update failed: " + (await res.text()));
+        if (res.ok) currentCfg.auto_failover = failoverBox.checked;
+      });
     }
 
     form.addEventListener("submit", async (ev) => {
       ev.preventDefault();
-      const id = document.getElementById("profile-id").value.trim() || "default";
-      const resolvers = document
-        .getElementById("profile-resolvers")
-        .value.split(",")
-        .map((s) => s.trim())
-        .filter(Boolean);
-      const extraArgs = document
-        .getElementById("profile-args")
-        .value.split(/\s+/)
-        .filter(Boolean);
-
-      let transport;
-      if (transportSel.value === "socks5") {
-        const user = document.getElementById("socks-user").value.trim();
-        const pass = document.getElementById("socks-pass").value;
-        transport = {
-          type: "socks5",
-          proxy_addr: document.getElementById("socks-proxy-addr").value.trim(),
-          auth: user ? { username: user, password: pass } : null,
-          gateway_endpoint: document.getElementById("socks-gateway-endpoint").value.trim(),
-        };
-      } else {
-        transport = {
-          type: "fixed_tcp",
-          endpoint: document.getElementById("fixed-endpoint").value.trim(),
-        };
-      }
-
-      const payload = {
-        selected_profile_id: id,
-        profiles: [
-          {
-            id,
-            name: document.getElementById("profile-name").value.trim() || "Default",
-            domain: document.getElementById("profile-domain").value.trim(),
-            resolvers,
-            encryption_method: parseInt(document.getElementById("profile-enc-method").value, 10) || 0,
-            encryption_key: document.getElementById("profile-key").value,
-            transport,
-            extra_args: extraArgs,
-          },
-        ],
-        gateway_auth_token: document.getElementById("gateway-token").value || null,
-        timeout_secs: parseInt(document.getElementById("timeout-secs").value, 10) || 30,
-      };
-
-      const res = await fetch("/api/config", {
+      const profile = buildProfileFromForm();
+      const res = await fetch("/api/profiles", {
         method: "POST",
         credentials: "same-origin",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
+        body: JSON.stringify(profile),
       });
       if (!res.ok) {
-        const text = await res.text();
-        setNotice("Save failed: " + text);
+        setNotice("Save failed: " + (await res.text()));
         return;
       }
-      setNotice("Settings saved.");
-      await loadConfig();
+      const saved = await res.json();
+      const savedProfile = saved.profiles[saved.profiles.length - 1];
+      const targetId = profile.id || (savedProfile && savedProfile.id);
+      if (targetId) {
+        await fetch("/api/profiles/select", {
+          method: "POST",
+          credentials: "same-origin",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ id: targetId }),
+        });
+      }
+      const timeoutSecs = parseInt(document.getElementById("timeout-secs").value, 10) || 30;
+      if (timeoutSecs !== currentCfg.timeout_secs) {
+        await fetch("/api/config", {
+          method: "POST",
+          credentials: "same-origin",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ ...saved, active_profile_id: targetId, timeout_secs: timeoutSecs }),
+        });
+      }
+      setNotice("Profile saved.");
+      await loadConfig(targetId);
     });
 
-    const connectBtn = document.getElementById("btn-connect");
-    const disconnectBtn = document.getElementById("btn-disconnect");
-    if (connectBtn) {
-      connectBtn.addEventListener("click", async () => {
-        const res = await fetch("/api/tunnel/connect", {
-          method: "POST",
-          credentials: "same-origin",
-        });
-        setNotice(res.ok ? "Tunnel connect requested." : "Connect failed: " + (await res.text()));
+    document.getElementById("btn-import-uri").addEventListener("click", async () => {
+      const uri = document.getElementById("import-uri-input").value.trim();
+      if (!uri) {
+        setShareNotice("Paste a mewser://v1/... link first.");
+        return;
+      }
+      const res = await fetch("/api/profile/import-uri", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ uri }),
       });
-    }
-    if (disconnectBtn) {
-      disconnectBtn.addEventListener("click", async () => {
-        const res = await fetch("/api/tunnel/disconnect", {
-          method: "POST",
-          credentials: "same-origin",
-        });
-        setNotice(res.ok ? "Tunnel disconnected." : "Disconnect failed: " + (await res.text()));
-      });
-    }
+      if (!res.ok) {
+        setShareNotice("Import failed: " + (await res.text()));
+        return;
+      }
+      const data = await res.json();
+      document.getElementById("import-uri-input").value = "";
+      setShareNotice("Imported profile: " + data.profile.name);
+      await loadConfig(data.profile.id);
+    });
+
+    document.getElementById("btn-export-uri").addEventListener("click", async () => {
+      const res = await fetch("/api/profile/export-uri", { credentials: "same-origin" });
+      if (!res.ok) {
+        setShareNotice("Export failed: " + (await res.text()));
+        return;
+      }
+      const data = await res.json();
+      try {
+        await navigator.clipboard.writeText(data.uri);
+        setShareNotice("Share link copied for '" + data.profile_name + "'.");
+      } catch (_) {
+        document.getElementById("import-uri-input").value = data.uri;
+        setShareNotice("Generated share link (copy from box above).");
+      }
+    });
+
+    document.getElementById("btn-connect").addEventListener("click", async () => {
+      const res = await fetch("/api/tunnel/connect", { method: "POST", credentials: "same-origin" });
+      setNotice(res.ok ? "Connected." : "Connect failed: " + (await res.text()));
+    });
+    document.getElementById("btn-disconnect").addEventListener("click", async () => {
+      const res = await fetch("/api/tunnel/disconnect", { method: "POST", credentials: "same-origin" });
+      setNotice(res.ok ? "Disconnected." : "Disconnect failed: " + (await res.text()));
+    });
 
     loadConfig().catch((err) => setNotice("Load error: " + err));
   }
 
   document.addEventListener("DOMContentLoaded", () => {
     initControls();
+    initProfileSwitchers();
     initSettings();
     startEventStream();
   });

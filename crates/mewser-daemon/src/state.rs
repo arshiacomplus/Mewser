@@ -1,9 +1,10 @@
+use std::future::Future;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
 use mewser_core::{
-    CoreConfig, GatewayClient, GatewayClientConfig, MasterDnsController, MasterDnsProfile,
+    ConnectionBackend, CoreConfig, CoreError, GatewayClient, MasterDnsController, Profile,
 };
 use tokio::sync::RwLock;
 
@@ -20,32 +21,101 @@ pub struct DaemonState {
 }
 
 impl DaemonState {
-    pub async fn active_profile(&self) -> Result<(CoreConfig, MasterDnsProfile), DaemonError> {
+    pub async fn active_profile(&self) -> Result<(CoreConfig, Profile), DaemonError> {
         let cfg = self.config.read().await.clone();
         let profile = select_profile(&cfg)?;
         Ok((cfg, profile))
     }
 
+    pub fn build_gateway_client_for(
+        &self,
+        cfg: &CoreConfig,
+        profile: &Profile,
+    ) -> Result<GatewayClient, DaemonError> {
+        let client = GatewayClient::from_profile(
+            profile,
+            cfg.gateway_auth_token.as_deref(),
+            Duration::from_secs(cfg.timeout_secs.max(1)),
+            cfg.max_response_bytes,
+            self.allow_loopback_target,
+        )?;
+        Ok(client)
+    }
+
     pub async fn build_gateway_client(&self) -> Result<GatewayClient, DaemonError> {
         let (cfg, profile) = self.active_profile().await?;
-        let client = GatewayClient::new(GatewayClientConfig {
-            transport: profile.transport,
-            auth_token: cfg.gateway_auth_token,
-            timeout: Duration::from_secs(cfg.timeout_secs.max(1)),
-            max_response_bytes: cfg.max_response_bytes,
-            allow_loopback_target: self.allow_loopback_target,
-        })?;
-        Ok(client)
+        self.build_gateway_client_for(&cfg, &profile)
+    }
+
+    /// Executes a gateway operation against the active profile and, when `auto_failover`
+    /// is enabled, retries transport/5xx failures across remaining direct/custom_proxy profiles.
+    pub async fn execute_with_failover<T, F, Fut>(&self, op: F) -> Result<T, DaemonError>
+    where
+        F: Fn(GatewayClient) -> Fut,
+        Fut: Future<Output = Result<T, CoreError>>,
+    {
+        let (cfg, active) = self.active_profile().await?;
+        let primary_client = self.build_gateway_client_for(&cfg, &active)?;
+        let primary_err = match op(primary_client).await {
+            Ok(val) => return Ok(val),
+            Err(err) => err,
+        };
+
+        if !cfg.auto_failover || !is_failover_eligible(&primary_err) {
+            return Err(DaemonError::Core(primary_err));
+        }
+
+        let mut last_err = primary_err;
+        for candidate in cfg.profiles.iter().filter(|p| {
+            p.id != active.id
+                && matches!(
+                    p.backend,
+                    ConnectionBackend::CustomProxy { .. } | ConnectionBackend::Direct { .. }
+                )
+        }) {
+            let client = match self.build_gateway_client_for(&cfg, candidate) {
+                Ok(c) => c,
+                Err(_) => continue,
+            };
+            self.controller.emit_log(format!(
+                "Failover: trying fallback profile '{}' ({}) after error on '{}'",
+                candidate.name,
+                candidate.backend_kind(),
+                active.name
+            ));
+            match op(client).await {
+                Ok(val) => {
+                    self.controller.emit_log(format!(
+                        "Failover: succeeded using profile '{}'",
+                        candidate.name
+                    ));
+                    return Ok(val);
+                }
+                Err(err) => {
+                    last_err = err;
+                }
+            }
+        }
+
+        Err(DaemonError::Core(last_err))
     }
 }
 
-pub fn select_profile(cfg: &CoreConfig) -> Result<MasterDnsProfile, DaemonError> {
-    if let Some(id) = cfg.selected_profile_id.as_deref() {
+fn is_failover_eligible(err: &CoreError) -> bool {
+    match err {
+        CoreError::Tunnel(_) => true,
+        CoreError::Gateway { status, .. } => *status >= 500,
+        _ => false,
+    }
+}
+
+pub fn select_profile(cfg: &CoreConfig) -> Result<Profile, DaemonError> {
+    if let Some(id) = cfg.active_profile_id.as_deref() {
         if let Some(found) = cfg.profiles.iter().find(|p| p.id == id) {
             return Ok(found.clone());
         }
         return Err(DaemonError::Config(format!(
-            "selected profile '{id}' not found"
+            "active profile '{id}' not found"
         )));
     }
     cfg.profiles
