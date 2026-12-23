@@ -2,7 +2,8 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 
 use axum::extract::{Path, State};
-use axum::http::StatusCode;
+use axum::http::header::CONTENT_SECURITY_POLICY;
+use axum::http::{HeaderValue, StatusCode};
 use axum::response::{Html, IntoResponse, Response};
 use axum::Json;
 use mewser_core::BookmarkMeta;
@@ -11,6 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::DaemonError;
 use crate::renderer::{render_error_page, render_reader_page};
+use crate::routes_pages::READER_CSP;
 use crate::state::DaemonState;
 
 const MAX_CACHED_ARTICLES: usize = 64;
@@ -124,7 +126,14 @@ pub async fn read_bookmark_handler(
     let id_clone = id.clone();
     let loaded = tokio::task::spawn_blocking(move || store.get_article(&id_clone)).await;
     match loaded {
-        Ok(Ok(Some(page))) => Html(render_reader_page(&page, Some(&id))).into_response(),
+        Ok(Ok(Some(page))) => {
+            let mut resp = Html(render_reader_page(&page, Some(&id))).into_response();
+            resp.headers_mut().insert(
+                CONTENT_SECURITY_POLICY,
+                HeaderValue::from_static(READER_CSP),
+            );
+            resp
+        }
         Ok(Ok(None)) => (
             StatusCode::NOT_FOUND,
             Html(render_error_page(

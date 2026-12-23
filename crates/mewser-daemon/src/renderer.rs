@@ -168,6 +168,7 @@ pub fn render_reader_page(page: &ExtractedPage, saved_id: Option<&str>) -> Strin
 
     let mut content_html = String::new();
     let mut heading_idx = 0usize;
+    let mut image_count = 0usize;
     for block in &page.content {
         match block {
             ContentBlock::Heading { level, text } => {
@@ -204,12 +205,20 @@ pub fn render_reader_page(page: &ExtractedPage, saved_id: Option<&str>) -> Strin
                 );
             }
             ContentBlock::ImagePlaceholder { alt, src } => {
-                let label = alt.as_deref().filter(|a| !a.is_empty()).unwrap_or("Image");
+                let Some(safe_src) = safe_http_image_url(src) else {
+                    continue;
+                };
+                image_count += 1;
+                let label = alt
+                    .as_deref()
+                    .filter(|a| !a.trim().is_empty())
+                    .map(str::to_string)
+                    .unwrap_or_else(|| image_fallback_label(&safe_src));
                 let _ = write!(
                     content_html,
-                    r#"<figure class="img-placeholder" dir="auto">[Image: {}] <span>({})</span></figure>"#,
-                    escape_html(label),
-                    escape_html(src)
+                    r#"<figure class="img-card" data-img-url="{}"><div class="img-card-bar"><span class="img-card-label" dir="auto">{}</span><span class="img-card-actions"><span class="img-card-size" data-img-size></span><button type="button" class="btn img-load-btn" data-img-load>Load Image</button><button type="button" class="btn img-toggle-btn" data-img-toggle hidden>Hide</button></span></div><div class="img-card-slot" data-img-slot hidden></div></figure>"#,
+                    escape_html(&safe_src),
+                    escape_html(&label)
                 );
             }
         }
@@ -235,11 +244,18 @@ pub fn render_reader_page(page: &ExtractedPage, saved_id: Option<&str>) -> Strin
         s
     };
 
+    let load_all_images_html = if image_count > 0 {
+        r#"<button type="button" id="btn-load-all-images" class="btn save-btn">Load All Images</button>"#
+    } else {
+        ""
+    };
+
     template
         .replace("{{TITLE}}", &escape_html(title))
         .replace("{{DOMAIN}}", &escape_html(&domain))
         .replace("{{SOURCE_URL}}", &escape_html(&page.url))
         .replace("{{READING_TIME}}", &reading_time)
+        .replace("{{LOAD_ALL_IMAGES_HTML}}", load_all_images_html)
         .replace("{{SAVED_ID}}", &escape_html(saved_id.unwrap_or("")))
         .replace("{{SAVE_LABEL}}", save_label)
         .replace("{{SAVE_PRESSED}}", save_pressed)
@@ -247,6 +263,28 @@ pub fn render_reader_page(page: &ExtractedPage, saved_id: Option<&str>) -> Strin
         .replace("{{TOC_HTML}}", &toc_html)
         .replace("{{CONTENT_HTML}}", &content_html)
         .replace("{{LINKS_HTML}}", &links_html)
+}
+
+fn safe_http_image_url(raw: &str) -> Option<String> {
+    let parsed = Url::parse(raw.trim()).ok()?;
+    matches!(parsed.scheme(), "http" | "https").then(|| parsed.into())
+}
+
+fn image_fallback_label(raw: &str) -> String {
+    let Ok(parsed) = Url::parse(raw) else {
+        return "Image".into();
+    };
+    let host = parsed.host_str().unwrap_or("");
+    let file = parsed
+        .path_segments()
+        .and_then(|mut s| s.next_back())
+        .filter(|seg| !seg.is_empty())
+        .unwrap_or("image");
+    if host.is_empty() {
+        file.to_string()
+    } else {
+        format!("{host}/{file}")
+    }
 }
 
 pub fn render_error_page(title: &str, message: &str, back_url: &str) -> String {

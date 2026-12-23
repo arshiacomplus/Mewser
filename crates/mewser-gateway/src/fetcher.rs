@@ -14,6 +14,11 @@ pub struct FetchResult {
     pub html: String,
 }
 
+pub struct FetchBytesResult {
+    pub final_url: Url,
+    pub bytes: Vec<u8>,
+}
+
 pub fn build_http_client(timeout: Duration) -> Client {
     Client::builder()
         .redirect(redirect::Policy::none())
@@ -29,6 +34,29 @@ pub async fn fetch_html(
     max_redirects: usize,
     allow_loopback: bool,
 ) -> Result<FetchResult, ApiError> {
+    let res = fetch_bytes(
+        client,
+        raw_url,
+        max_html_bytes,
+        max_redirects,
+        allow_loopback,
+        None,
+    )
+    .await?;
+    Ok(FetchResult {
+        final_url: res.final_url,
+        html: String::from_utf8_lossy(&res.bytes).into_owned(),
+    })
+}
+
+pub async fn fetch_bytes(
+    client: &Client,
+    raw_url: &str,
+    max_bytes: usize,
+    max_redirects: usize,
+    allow_loopback: bool,
+    timeout_override: Option<Duration>,
+) -> Result<FetchBytesResult, ApiError> {
     let mut current = raw_url.to_string();
 
     for hop in 0..=max_redirects {
@@ -37,15 +65,16 @@ pub async fn fetch_html(
         let allow_hop_loopback = allow_loopback && hop == 0;
         let (url, _addrs) = validate_url_and_resolve(&current, allow_hop_loopback).await?;
 
-        let mut resp = client
+        let mut req = client
             .get(url.clone())
-            .header(USER_AGENT, GATEWAY_USER_AGENT)
-            .send()
-            .await
-            .map_err(|e| ApiError {
-                code: ErrorCode::UpstreamFailed,
-                message: format!("upstream request failed: {}", e.without_url()),
-            })?;
+            .header(USER_AGENT, GATEWAY_USER_AGENT);
+        if let Some(timeout) = timeout_override {
+            req = req.timeout(timeout);
+        }
+        let mut resp = req.send().await.map_err(|e| ApiError {
+            code: ErrorCode::UpstreamFailed,
+            message: format!("upstream request failed: {}", e.without_url()),
+        })?;
 
         let status = resp.status();
         if status.is_redirection() {
@@ -84,10 +113,10 @@ pub async fn fetch_html(
             .and_then(|v| v.to_str().ok())
             .and_then(|v| v.trim().parse::<usize>().ok())
         {
-            if len > max_html_bytes {
+            if len > max_bytes {
                 return Err(ApiError {
                     code: ErrorCode::PayloadTooLarge,
-                    message: format!("upstream HTML exceeds limit of {max_html_bytes} bytes"),
+                    message: format!("upstream body exceeds limit of {max_bytes} bytes"),
                 });
             }
         }
@@ -97,18 +126,18 @@ pub async fn fetch_html(
             code: ErrorCode::UpstreamFailed,
             message: format!("failed reading upstream body: {}", e.without_url()),
         })? {
-            if buf.len().saturating_add(chunk.len()) > max_html_bytes {
+            if buf.len().saturating_add(chunk.len()) > max_bytes {
                 return Err(ApiError {
                     code: ErrorCode::PayloadTooLarge,
-                    message: format!("upstream HTML exceeds limit of {max_html_bytes} bytes"),
+                    message: format!("upstream body exceeds limit of {max_bytes} bytes"),
                 });
             }
             buf.extend_from_slice(&chunk);
         }
 
-        return Ok(FetchResult {
+        return Ok(FetchBytesResult {
             final_url: url,
-            html: String::from_utf8_lossy(&buf).into_owned(),
+            bytes: buf,
         });
     }
 

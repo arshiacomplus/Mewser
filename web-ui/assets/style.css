@@ -434,6 +434,63 @@ html[data-theme="dark"] .btn-primary {
   background: var(--surface);
 }
 
+.img-card {
+  margin: 1.2em 0;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+  overflow: hidden;
+}
+
+.img-card-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+  padding: 0.55rem 0.8rem;
+  font-size: 0.84rem;
+}
+
+.img-card-label {
+  color: var(--muted);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.img-card-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+.img-card-size {
+  color: var(--muted);
+  font-size: 0.78rem;
+  white-space: nowrap;
+}
+
+.img-load-btn,
+.img-toggle-btn {
+  padding: 0.22rem 0.65rem;
+  font-size: 0.8rem;
+}
+
+.img-card-slot {
+  padding: 0.5rem;
+  background: var(--bg);
+  border-top: 1px solid var(--border);
+  text-align: center;
+}
+
+.img-card-slot img {
+  max-width: 100%;
+  height: auto;
+  border-radius: 6px;
+  display: block;
+  margin: 0 auto;
+}
+
 .reader-links {
   margin-top: 2.5rem;
   padding-top: 1.25rem;

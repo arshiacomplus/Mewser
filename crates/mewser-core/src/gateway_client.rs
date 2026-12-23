@@ -20,6 +20,14 @@ pub struct FetchMetrics {
     pub latency_ms: u64,
 }
 
+#[derive(Debug, Clone)]
+pub struct FetchedImage {
+    pub bytes: Vec<u8>,
+    pub content_type: String,
+    pub original_bytes: u64,
+    pub metrics: FetchMetrics,
+}
+
 use crate::config::{ConnectionBackend, Profile, TunnelTransport};
 use crate::error::CoreError;
 use crate::security::{redact_secrets, validate_target_url};
@@ -210,6 +218,80 @@ impl GatewayClient {
         let (search, mut metrics) = self.decode_response_with_metrics(resp).await?;
         metrics.latency_ms = started.elapsed().as_millis() as u64;
         Ok((search, metrics))
+    }
+
+    pub async fn fetch_image(
+        &self,
+        url: &str,
+        max_width: Option<u32>,
+        quality: Option<u8>,
+    ) -> Result<FetchedImage, CoreError> {
+        if !self.allow_loopback_target {
+            validate_target_url(url)?;
+        }
+        let mut endpoint = Url::parse(&format!("{}/image", self.base_url))
+            .map_err(|e| CoreError::Config(format!("invalid gateway URL: {e}")))?;
+        {
+            let mut pairs = endpoint.query_pairs_mut();
+            pairs.append_pair("url", url);
+            if let Some(w) = max_width {
+                pairs.append_pair("max_width", &w.to_string());
+            }
+            if let Some(q) = quality {
+                pairs.append_pair("quality", &q.to_string());
+            }
+        }
+        let mut builder = self.client.get(endpoint);
+        if let Some(token) = &self.auth_token {
+            builder = builder.bearer_auth(token);
+        }
+        let started = Instant::now();
+        let mut resp = self.send(builder).await?;
+        let status = resp.status();
+        let is_zstd = is_zstd_response(&resp);
+        let content_type = resp
+            .headers()
+            .get(CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("image/jpeg")
+            .to_string();
+        let original_header = resp
+            .headers()
+            .get("x-original-bytes")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.trim().parse::<u64>().ok());
+        let bytes = self.read_capped_body(&mut resp).await?;
+        let latency_ms = started.elapsed().as_millis() as u64;
+
+        if !status.is_success() {
+            let err =
+                match decode_body_with_size::<ApiError>(&bytes, is_zstd, self.max_response_bytes) {
+                    Ok((api_err, _)) => CoreError::Gateway {
+                        status: status.as_u16(),
+                        code: Some(api_err.code),
+                        message: redact_secrets(&api_err.message, &self.secrets),
+                    },
+                    Err(_) => CoreError::Gateway {
+                        status: status.as_u16(),
+                        code: None,
+                        message: format!("HTTP {}", status.as_u16()),
+                    },
+                };
+            return Err(err);
+        }
+
+        let wire_bytes = bytes.len() as u64;
+        let original_bytes = original_header.unwrap_or(wire_bytes).max(wire_bytes);
+        Ok(FetchedImage {
+            bytes,
+            content_type,
+            original_bytes,
+            metrics: FetchMetrics {
+                wire_bytes,
+                raw_bytes: original_bytes,
+                latency_ms,
+            },
+        })
     }
 
     fn apply_headers(&self, builder: RequestBuilder) -> RequestBuilder {

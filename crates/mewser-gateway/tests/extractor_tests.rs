@@ -82,6 +82,41 @@ fn strips_noise_and_extracts_structured_blocks() {
 }
 
 #[test]
+fn extracts_data_src_skips_data_uris_dedups_and_caps_images() {
+    let mut imgs = String::new();
+    for i in 0..30 {
+        imgs.push_str(&format!(r#"<img src="/img/{i}.png">"#));
+    }
+    let html = format!(
+        r#"<html><body><article>
+        <p>Article text</p>
+        <img src="data:image/png;base64,AAAA" alt="inline">
+        <img src="data:image/gif;base64,BBBB" data-src="/lazy/photo.jpg" alt="Lazy Photo">
+        <img src="/lazy/photo.jpg" alt="Duplicate">
+        {imgs}
+        </article></body></html>"#
+    );
+    let base = Url::parse("https://example.org/posts/2").expect("url");
+    let page = extract_page(&html, &base, None);
+
+    let extracted_imgs: Vec<(&Option<String>, &String)> = page
+        .content
+        .iter()
+        .filter_map(|b| match b {
+            ContentBlock::ImagePlaceholder { alt, src } => Some((alt, src)),
+            _ => None,
+        })
+        .collect();
+
+    assert_eq!(extracted_imgs.len(), 24);
+    assert_eq!(extracted_imgs[0].1, "https://example.org/lazy/photo.jpg");
+    assert_eq!(extracted_imgs[0].0.as_deref(), Some("Lazy Photo"));
+    assert!(extracted_imgs
+        .iter()
+        .all(|(_, src)| !src.starts_with("data:")));
+}
+
+#[test]
 fn enforces_max_chars_across_blocks() {
     let base = Url::parse("https://example.org/posts/1").expect("url");
     let page = extract_page(SAMPLE_HTML, &base, Some(20));

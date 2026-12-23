@@ -1,13 +1,15 @@
 use std::sync::Arc;
 
 use axum::extract::{Path, Query, State};
-use axum::http::header::{CONTENT_TYPE, LOCATION};
+use axum::http::header::{CACHE_CONTROL, CONTENT_SECURITY_POLICY, CONTENT_TYPE, LOCATION};
 use axum::http::{HeaderValue, StatusCode};
 use axum::response::{Html, IntoResponse, Response};
 use mewser_core::validate_target_url;
 use mewser_proto::{ExtractRequest, SearchRequest};
 use serde::Deserialize;
 use url::{Host, Url};
+
+pub const READER_CSP: &str = "default-src 'self'; img-src 'self' blob: data:; style-src 'self'; script-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'";
 
 use crate::renderer::{
     encode_query_component, get_asset_bytes, get_asset_text, render_error_page, render_reader_page,
@@ -29,6 +31,13 @@ pub struct SearchQuery {
 #[derive(Deserialize)]
 pub struct ReadQuery {
     pub url: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct ImageQuery {
+    pub url: Option<String>,
+    pub max_width: Option<u32>,
+    pub quality: Option<u8>,
 }
 
 pub async fn home_handler() -> Response {
@@ -137,13 +146,68 @@ pub async fn read_handler(
             state.stats.record(metrics);
             state.article_cache.insert(page.clone());
             let saved_id = state.bookmarks.find_id_by_url(&page.url).ok().flatten();
-            Html(render_reader_page(&page, saved_id.as_deref())).into_response()
+            let mut resp = Html(render_reader_page(&page, saved_id.as_deref())).into_response();
+            resp.headers_mut().insert(
+                CONTENT_SECURITY_POLICY,
+                HeaderValue::from_static(READER_CSP),
+            );
+            resp
         }
         Err(err) => (
             StatusCode::BAD_GATEWAY,
             Html(render_error_page("Read Failed", &err.to_string(), "/")),
         )
             .into_response(),
+    }
+}
+
+pub async fn image_handler(
+    State(state): State<Arc<DaemonState>>,
+    Query(query): Query<ImageQuery>,
+) -> Response {
+    let raw_url = query.url.unwrap_or_default();
+    let trimmed = raw_url.trim();
+    if trimmed.is_empty() {
+        return (StatusCode::BAD_REQUEST, "missing image url").into_response();
+    }
+    if !state.allow_loopback_target {
+        if let Err(err) = validate_target_url(trimmed) {
+            return (StatusCode::FORBIDDEN, err.to_string()).into_response();
+        }
+    }
+
+    let url_owned = trimmed.to_string();
+    let max_width = query.max_width;
+    let quality = query.quality;
+    match state
+        .execute_with_failover(|client| {
+            let u = url_owned.clone();
+            async move { client.fetch_image(&u, max_width, quality).await }
+        })
+        .await
+    {
+        Ok(img) => {
+            state.stats.record(img.metrics);
+            let wire = img.metrics.wire_bytes;
+            let orig = img.original_bytes;
+            let ctype = HeaderValue::from_str(&img.content_type)
+                .unwrap_or_else(|_| HeaderValue::from_static("image/jpeg"));
+            let mut resp = (StatusCode::OK, img.bytes).into_response();
+            let hdrs = resp.headers_mut();
+            hdrs.insert(CONTENT_TYPE, ctype);
+            hdrs.insert(
+                CACHE_CONTROL,
+                HeaderValue::from_static("private, max-age=3600"),
+            );
+            if let Ok(v) = HeaderValue::from_str(&wire.to_string()) {
+                hdrs.insert("x-mewser-wire-bytes", v);
+            }
+            if let Ok(v) = HeaderValue::from_str(&orig.to_string()) {
+                hdrs.insert("x-mewser-original-bytes", v);
+            }
+            resp
+        }
+        Err(err) => err.into_response(),
     }
 }
 

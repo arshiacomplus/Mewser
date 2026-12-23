@@ -18,7 +18,8 @@ pub use config::{
 };
 pub use error::CoreError;
 pub use gateway_client::{
-    normalize_gateway_url, validate_proxy_url, FetchMetrics, GatewayClient, GatewayClientConfig,
+    normalize_gateway_url, validate_proxy_url, FetchMetrics, FetchedImage, GatewayClient,
+    GatewayClientConfig,
 };
 pub use masterdns::{MasterDnsController, MasterDnsLaunchSpec, TunnelState};
 pub use masterdns_config::{

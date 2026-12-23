@@ -22,7 +22,8 @@ use crate::routes_bookmarks::{
     ArticleCache,
 };
 use crate::routes_pages::{
-    asset_handler, go_handler, home_handler, read_handler, search_handler, settings_handler,
+    asset_handler, go_handler, home_handler, image_handler, read_handler, search_handler,
+    settings_handler,
 };
 use crate::routes_profiles::{
     delete_profile_handler, export_uri_handler, import_uri_handler, list_profiles_handler,
@@ -139,6 +140,7 @@ pub async fn start_daemon(config: DaemonConfig) -> Result<DaemonHandle, DaemonEr
         .route("/settings", get(settings_handler))
         .route("/assets/{*path}", get(asset_handler))
         .route("/api/status", get(status_handler))
+        .route("/api/image", get(image_handler))
         .route("/api/stats", get(stats_handler))
         .route(
             "/api/bookmarks",

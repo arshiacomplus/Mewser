@@ -288,6 +288,90 @@
     document.addEventListener("mewser:toggle-save", toggleSave);
   }
 
+  function initClickToLoadImages() {
+    const cards = Array.from(document.querySelectorAll(".img-card"));
+    if (!cards.length) return;
+
+    async function loadCard(card) {
+      if (card.dataset.loaded === "1" || card.dataset.loading === "1") return;
+      const url = card.getAttribute("data-img-url");
+      const loadBtn = card.querySelector("[data-img-load]");
+      const toggleBtn = card.querySelector("[data-img-toggle]");
+      const sizeEl = card.querySelector("[data-img-size]");
+      const slot = card.querySelector("[data-img-slot]");
+      if (!url || !loadBtn || !slot) return;
+
+      card.dataset.loading = "1";
+      loadBtn.disabled = true;
+      loadBtn.textContent = "Loading...";
+      if (sizeEl) sizeEl.textContent = "";
+
+      try {
+        const res = await fetch("/api/image?url=" + encodeURIComponent(url), {
+          credentials: "same-origin",
+        });
+        if (!res.ok) throw new Error("HTTP " + res.status);
+        const wireHdr = parseInt(res.headers.get("x-mewser-wire-bytes") || "", 10);
+        const blob = await res.blob();
+        const objUrl = URL.createObjectURL(blob);
+        const img = document.createElement("img");
+        img.src = objUrl;
+        img.alt = (card.querySelector(".img-card-label") || {}).textContent || "";
+        slot.innerHTML = "";
+        slot.appendChild(img);
+        slot.hidden = false;
+        card.dataset.loaded = "1";
+        loadBtn.hidden = true;
+        if (toggleBtn) {
+          toggleBtn.hidden = false;
+          toggleBtn.textContent = "Hide";
+        }
+        if (sizeEl) {
+          const bytes = Number.isFinite(wireHdr) && wireHdr > 0 ? wireHdr : blob.size;
+          sizeEl.textContent = formatBytes(bytes);
+        }
+      } catch (err) {
+        loadBtn.disabled = false;
+        loadBtn.textContent = "Retry Image";
+        if (sizeEl) sizeEl.textContent = String(err.message || "failed");
+      } finally {
+        card.dataset.loading = "0";
+      }
+    }
+
+    cards.forEach((card) => {
+      const loadBtn = card.querySelector("[data-img-load]");
+      const toggleBtn = card.querySelector("[data-img-toggle]");
+      const slot = card.querySelector("[data-img-slot]");
+      if (loadBtn) loadBtn.addEventListener("click", () => loadCard(card));
+      if (toggleBtn && slot) {
+        toggleBtn.addEventListener("click", () => {
+          slot.hidden = !slot.hidden;
+          toggleBtn.textContent = slot.hidden ? "Show" : "Hide";
+        });
+      }
+    });
+
+    const loadAllBtn = document.getElementById("btn-load-all-images");
+    if (loadAllBtn) {
+      loadAllBtn.addEventListener("click", async () => {
+        const pending = cards.filter((c) => c.dataset.loaded !== "1");
+        if (!pending.length) return;
+        loadAllBtn.disabled = true;
+        loadAllBtn.textContent = "Loading...";
+        let idx = 0;
+        async function worker() {
+          while (idx < pending.length) {
+            const card = pending[idx++];
+            await loadCard(card);
+          }
+        }
+        await Promise.all([worker(), worker()]);
+        loadAllBtn.textContent = "Images Loaded";
+      });
+    }
+  }
+
   function initShortcuts() {
     document.addEventListener("keydown", (ev) => {
       if (ev.metaKey || ev.ctrlKey || ev.altKey) return;
@@ -346,6 +430,7 @@
     initRecentSearches();
     initSavedLibrary();
     initReaderExtras();
+    initClickToLoadImages();
     initShortcuts();
   });
 })();

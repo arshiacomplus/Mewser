@@ -39,3 +39,31 @@ pub struct ExtractedPage {
     pub content: Vec<ContentBlock>,
     pub links: Vec<LinkItem>,
 }
+
+pub const MIN_IMAGE_MAX_WIDTH: u32 = 160;
+pub const DEFAULT_IMAGE_MAX_WIDTH: u32 = 720;
+pub const MAX_IMAGE_MAX_WIDTH: u32 = 1024;
+pub const MIN_IMAGE_QUALITY: u8 = 25;
+pub const DEFAULT_IMAGE_QUALITY: u8 = 55;
+pub const MAX_IMAGE_QUALITY: u8 = 80;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImageRequest {
+    pub url: String,
+    #[serde(default)]
+    pub max_width: Option<u32>,
+    #[serde(default)]
+    pub quality: Option<u8>,
+}
+
+pub fn clamp_image_max_width(max_width: Option<u32>) -> u32 {
+    max_width
+        .unwrap_or(DEFAULT_IMAGE_MAX_WIDTH)
+        .clamp(MIN_IMAGE_MAX_WIDTH, MAX_IMAGE_MAX_WIDTH)
+}
+
+pub fn clamp_image_quality(quality: Option<u8>) -> u8 {
+    quality
+        .unwrap_or(DEFAULT_IMAGE_QUALITY)
+        .clamp(MIN_IMAGE_QUALITY, MAX_IMAGE_QUALITY)
+}

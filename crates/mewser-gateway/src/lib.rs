@@ -3,6 +3,7 @@
 pub mod config;
 pub mod extractor;
 pub mod fetcher;
+pub mod image_proxy;
 pub mod search;
 pub mod server;
 pub mod ssrf;

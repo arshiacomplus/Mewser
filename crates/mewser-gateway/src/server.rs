@@ -1,21 +1,23 @@
 use std::sync::Arc;
 
-use axum::extract::State;
+use axum::extract::{Query, State};
 use axum::http::header::{ACCEPT_ENCODING, AUTHORIZATION, CONTENT_ENCODING, CONTENT_TYPE};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use mewser_proto::{
-    encode_zstd_json, ApiError, ErrorCode, ExtractRequest, HealthResponse, SearchRequest,
-    CONTENT_ENCODING_ZSTD, DEFAULT_ZSTD_LEVEL,
+    clamp_image_max_width, clamp_image_quality, encode_zstd_json, ApiError, ErrorCode,
+    ExtractRequest, HealthResponse, ImageRequest, SearchRequest, CONTENT_ENCODING_ZSTD,
+    DEFAULT_ZSTD_LEVEL,
 };
 use reqwest::Client;
 use serde::Serialize;
 
 use crate::config::GatewayConfig;
 use crate::extractor::extract_page;
-use crate::fetcher::{build_http_client, fetch_html};
+use crate::fetcher::{build_http_client, fetch_bytes, fetch_html};
+use crate::image_proxy::{transcode_to_jpeg, IMAGE_FETCH_TIMEOUT, MAX_IMAGE_RAW_BYTES};
 use crate::search::run_search;
 
 struct AppState {
@@ -31,6 +33,7 @@ pub fn build_router(config: GatewayConfig) -> Router {
         .route("/health", get(health_handler))
         .route("/extract", post(extract_handler))
         .route("/search", post(search_handler))
+        .route("/image", get(image_handler))
         .with_state(state)
 }
 
@@ -83,6 +86,76 @@ async fn search_handler(
         Ok(resp) => encode_response(StatusCode::OK, zstd, &resp),
         Err(err) => encode_api_error(zstd, err),
     }
+}
+
+async fn image_handler(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Query(req): Query<ImageRequest>,
+) -> Response {
+    let zstd = wants_zstd(&headers);
+    if let Err(err) = check_auth(&state.config, &headers) {
+        return encode_api_error(zstd, err);
+    }
+
+    let trimmed = req.url.trim();
+    if trimmed.is_empty() {
+        return encode_api_error(
+            zstd,
+            ApiError {
+                code: ErrorCode::InvalidUrl,
+                message: "image url cannot be empty".into(),
+            },
+        );
+    }
+
+    let max_width = clamp_image_max_width(req.max_width);
+    let quality = clamp_image_quality(req.quality);
+
+    let fetched = match fetch_bytes(
+        &state.client,
+        trimmed,
+        MAX_IMAGE_RAW_BYTES,
+        state.config.max_redirects,
+        state.config.allow_loopback_for_testing,
+        Some(IMAGE_FETCH_TIMEOUT),
+    )
+    .await
+    {
+        Ok(res) => res,
+        Err(err) => return encode_api_error(zstd, err),
+    };
+
+    let original_bytes = fetched.bytes.len();
+    let jpeg = match tokio::task::spawn_blocking(move || {
+        transcode_to_jpeg(&fetched.bytes, max_width, quality)
+    })
+    .await
+    {
+        Ok(Ok(bytes)) => bytes,
+        Ok(Err(err)) => return encode_api_error(zstd, err),
+        Err(_) => {
+            return encode_api_error(
+                zstd,
+                ApiError {
+                    code: ErrorCode::Internal,
+                    message: "image transcoding task failed".into(),
+                },
+            );
+        }
+    };
+
+    let compressed_bytes = jpeg.len();
+    let mut resp = (StatusCode::OK, jpeg).into_response();
+    let hdrs = resp.headers_mut();
+    hdrs.insert(CONTENT_TYPE, HeaderValue::from_static("image/jpeg"));
+    if let Ok(v) = HeaderValue::from_str(&original_bytes.to_string()) {
+        hdrs.insert("x-original-bytes", v);
+    }
+    if let Ok(v) = HeaderValue::from_str(&compressed_bytes.to_string()) {
+        hdrs.insert("x-compressed-bytes", v);
+    }
+    resp
 }
 
 fn check_auth(config: &GatewayConfig, headers: &HeaderMap) -> Result<(), ApiError> {

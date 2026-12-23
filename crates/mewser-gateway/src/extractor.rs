@@ -7,6 +7,7 @@ use url::Url;
 const NOISE_TAGS: &[&str] = &[
     "script", "style", "noscript", "svg", "nav", "footer", "aside", "header", "form",
 ];
+pub const MAX_EXTRACTED_IMAGES: usize = 24;
 
 pub fn extract_page(html: &str, base_url: &Url, max_chars: Option<usize>) -> ExtractedPage {
     let doc = Html::parse_document(html);
@@ -22,6 +23,8 @@ pub fn extract_page(html: &str, base_url: &Url, max_chars: Option<usize>) -> Ext
         content: Vec::new(),
         links: Vec::new(),
         seen_links: HashSet::new(),
+        seen_images: HashSet::new(),
+        image_count: 0,
     };
 
     if let Some(root_el) = root {
@@ -46,6 +49,8 @@ struct ExtractState<'a> {
     content: Vec<ContentBlock>,
     links: Vec<LinkItem>,
     seen_links: HashSet<String>,
+    seen_images: HashSet<String>,
+    image_count: usize,
 }
 
 impl ExtractState<'_> {
@@ -163,8 +168,11 @@ fn walk_node(el: ElementRef<'_>, state: &mut ExtractState<'_>) {
             }
         }
         "img" => {
-            if let Some(block) = extract_image(el, state.base_url) {
-                state.content.push(block);
+            if state.image_count < MAX_EXTRACTED_IMAGES {
+                if let Some(block) = extract_image(el, state.base_url, &mut state.seen_images) {
+                    state.image_count += 1;
+                    state.content.push(block);
+                }
             }
         }
         _ => {
@@ -192,24 +200,39 @@ fn collect_links_inside(root: ElementRef<'_>, state: &mut ExtractState<'_>) {
     }
 }
 
-fn extract_image(el: ElementRef<'_>, base_url: &Url) -> Option<ContentBlock> {
-    let raw_src = el.value().attr("src")?.trim();
-    if raw_src.is_empty() || raw_src.starts_with("data:") {
+fn extract_image(
+    el: ElementRef<'_>,
+    base_url: &Url,
+    seen_images: &mut HashSet<String>,
+) -> Option<ContentBlock> {
+    let raw_src = pick_image_src(el)?;
+    if raw_src.starts_with("data:") || raw_src.starts_with("blob:") {
+        return None;
+    }
+    if is_tiny_dimension(el.value().attr("width")) || is_tiny_dimension(el.value().attr("height")) {
+        return None;
+    }
+    let src = resolve_http_url(base_url, raw_src)?;
+    if !seen_images.insert(src.clone()) {
         return None;
     }
     let alt = el
         .value()
         .attr("alt")
         .map(collapse_ws)
-        .filter(|a| a.chars().count() >= 2)?;
-    if is_tiny_dimension(el.value().attr("width")) || is_tiny_dimension(el.value().attr("height")) {
-        return None;
+        .filter(|a| !a.is_empty());
+    Some(ContentBlock::ImagePlaceholder { alt, src })
+}
+
+fn pick_image_src(el: ElementRef<'_>) -> Option<&str> {
+    for attr in ["data-src", "src"] {
+        if let Some(val) = el.value().attr(attr).map(str::trim) {
+            if !val.is_empty() && !val.starts_with("data:") && !val.starts_with("blob:") {
+                return Some(val);
+            }
+        }
     }
-    let src = resolve_http_url(base_url, raw_src)?;
-    Some(ContentBlock::ImagePlaceholder {
-        alt: Some(alt),
-        src,
-    })
+    None
 }
 
 fn is_tiny_dimension(raw: Option<&str>) -> bool {
