@@ -90,6 +90,16 @@
     source.addEventListener("log", (ev) => {
       appendLogLine(ev.data);
     });
+    source.addEventListener("scan_progress", (ev) => {
+      try {
+        document.dispatchEvent(new CustomEvent("mewser:scan-progress", { detail: JSON.parse(ev.data) }));
+      } catch (_) {}
+    });
+    source.addEventListener("scan_done", (ev) => {
+      try {
+        document.dispatchEvent(new CustomEvent("mewser:scan-done", { detail: JSON.parse(ev.data) }));
+      } catch (_) {}
+    });
   }
 
   function populateSwitchers(profiles, activeId) {
@@ -223,7 +233,7 @@
       setSelectedBackend(b.type || "masterdns");
       if (b.type === "masterdns") {
         document.getElementById("profile-domain").value = b.domain || "";
-        document.getElementById("profile-resolvers").value = (b.resolvers || []).join(", ");
+        document.getElementById("profile-resolvers").value = (b.resolvers || []).join("\n");
         document.getElementById("profile-enc-method").value = String(
           b.encryption_method !== undefined ? b.encryption_method : 1
         );
@@ -301,7 +311,13 @@
         backend = {
           type: "masterdns",
           domain: document.getElementById("profile-domain").value.trim(),
-          resolvers: document.getElementById("profile-resolvers").value.split(",").map((s) => s.trim()).filter(Boolean),
+          resolvers: document.getElementById("profile-resolvers").value
+            .split(/\r?\n/)
+            .map((line) => line.split("#")[0])
+            .join(",")
+            .split(/[,\s]+/)
+            .map((s) => s.trim())
+            .filter(Boolean),
           encryption_method: parseInt(document.getElementById("profile-enc-method").value, 10) || 0,
           encryption_key: document.getElementById("profile-key").value,
           transport,

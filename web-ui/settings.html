@@ -7,6 +7,7 @@
   <link rel="icon" type="image/svg+xml" href="/assets/favicon.svg">
   <link rel="stylesheet" href="/assets/style.css">
   <script defer src="/assets/app.js"></script>
+  <script defer src="/assets/scanner.js"></script>
 </head>
 <body>
   <header class="topbar">
@@ -111,8 +112,31 @@
             </div>
           </div>
           <div class="field">
-            <label for="profile-resolvers">Resolvers (comma-separated)</label>
-            <input id="profile-resolvers" type="text" placeholder="1.1.1.1:53, 8.8.8.8:53">
+            <label for="profile-resolvers">Resolvers (one per line, comma-separated, or IPv4 CIDR)</label>
+            <textarea id="profile-resolvers" rows="3" placeholder="1.1.1.1:53&#10;8.8.8.8:53&#10;# comments and 1.1.1.0/24 supported"></textarea>
+            <div class="scanner-toolbar">
+              <button type="button" id="btn-scan-resolvers" class="btn">Scan Resolvers</button>
+              <button type="button" id="btn-stop-scan" class="btn btn-danger" hidden>Stop</button>
+              <button type="button" id="btn-load-starter" class="btn">Load Starter List</button>
+              <button type="button" id="btn-apply-healthy" class="btn btn-primary" disabled>Apply Healthy Resolvers</button>
+              <span id="scan-progress" class="scanner-progress" aria-live="polite"></span>
+            </div>
+            <details id="scan-results-drawer" class="scanner-drawer" hidden>
+              <summary id="scan-results-summary">Scan Results</summary>
+              <div class="scanner-table-wrap">
+                <table class="scanner-table">
+                  <thead>
+                    <tr>
+                      <th>Endpoint</th>
+                      <th>Status</th>
+                      <th>RTT</th>
+                      <th>Loss</th>
+                    </tr>
+                  </thead>
+                  <tbody id="scan-results-body"></tbody>
+                </table>
+              </div>
+            </details>
           </div>
           <div class="field">
             <label for="profile-key">Encryption Key</label>

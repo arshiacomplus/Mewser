@@ -6,6 +6,7 @@ pub mod renderer;
 pub mod routes_api;
 pub mod routes_pages;
 pub mod routes_profiles;
+pub mod routes_scanner;
 pub mod server;
 pub mod state;
 

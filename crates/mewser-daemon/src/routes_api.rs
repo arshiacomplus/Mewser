@@ -11,6 +11,7 @@ use tokio_stream::wrappers::{BroadcastStream, WatchStream};
 use tokio_stream::StreamExt;
 
 use crate::error::DaemonError;
+use crate::routes_scanner::ScanEvent;
 use crate::state::DaemonState;
 
 const DEFAULT_READY_TIMEOUT: Duration = Duration::from_secs(10);
@@ -144,6 +145,7 @@ pub async fn events_handler(
 ) -> Sse<impl tokio_stream::Stream<Item = Result<Event, Infallible>>> {
     let state_rx = state.controller.subscribe_state();
     let logs_rx = state.controller.subscribe_logs();
+    let scan_rx = state.scanner.subscribe_events();
 
     let state_stream = WatchStream::new(state_rx).map(|st| {
         let data = serde_json::to_string(&st).unwrap_or_else(|_| "\"Disconnected\"".into());
@@ -157,7 +159,23 @@ pub async fn events_handler(
         Err(_) => None,
     });
 
-    Sse::new(state_stream.merge(log_stream)).keep_alive(KeepAlive::default())
+    let scan_stream = BroadcastStream::new(scan_rx).filter_map(|item| match item {
+        Ok(ScanEvent::Progress(payload)) => {
+            let data = serde_json::to_string(&payload).unwrap_or_else(|_| "{}".into());
+            Some(Ok::<Event, Infallible>(
+                Event::default().event("scan_progress").data(data),
+            ))
+        }
+        Ok(ScanEvent::Done(snap)) => {
+            let data = serde_json::to_string(&snap).unwrap_or_else(|_| "{}".into());
+            Some(Ok::<Event, Infallible>(
+                Event::default().event("scan_done").data(data),
+            ))
+        }
+        Err(_) => None,
+    });
+
+    Sse::new(state_stream.merge(log_stream).merge(scan_stream)).keep_alive(KeepAlive::default())
 }
 
 fn build_status(state: &DaemonState, cfg: &CoreConfig) -> StatusResponse {

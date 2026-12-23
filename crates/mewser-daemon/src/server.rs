@@ -24,6 +24,9 @@ use crate::routes_profiles::{
     delete_profile_handler, export_uri_handler, import_uri_handler, list_profiles_handler,
     select_profile_handler, upsert_profile_handler,
 };
+use crate::routes_scanner::{
+    cancel_scan_handler, scan_status_handler, start_scan_handler, ScannerState,
+};
 use crate::state::DaemonState;
 
 pub const DEFAULT_DAEMON_BIND: &str = "127.0.0.1:4041";
@@ -97,12 +100,14 @@ pub async fn start_daemon(config: DaemonConfig) -> Result<DaemonHandle, DaemonEr
     let auth = Arc::new(AuthState::new(bound_addr.port()));
     let bootstrap_token = auth.bootstrap_token().unwrap_or_default();
     let controller = Arc::new(MasterDnsController::new());
+    let scanner = Arc::new(ScannerState::new());
 
     let state = Arc::new(DaemonState {
         config: RwLock::new(core_config),
         config_path: config.config_path,
         masterdns_binary: config.masterdns_binary,
         controller: Arc::clone(&controller),
+        scanner,
         allow_loopback_target: config.allow_loopback_target,
         auth: Arc::clone(&auth),
     });
@@ -128,6 +133,9 @@ pub async fn start_daemon(config: DaemonConfig) -> Result<DaemonHandle, DaemonEr
         .route("/api/profiles/{id}", delete(delete_profile_handler))
         .route("/api/profile/import-uri", post(import_uri_handler))
         .route("/api/profile/export-uri", get(export_uri_handler))
+        .route("/api/resolvers/scan", post(start_scan_handler))
+        .route("/api/resolvers/scan/cancel", post(cancel_scan_handler))
+        .route("/api/resolvers/scan/status", get(scan_status_handler))
         .route("/api/tunnel/connect", post(connect_handler))
         .route("/api/tunnel/disconnect", post(disconnect_handler))
         .route("/api/events", get(events_handler))
