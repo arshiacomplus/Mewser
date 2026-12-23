@@ -6,7 +6,7 @@ use std::sync::Arc;
 use axum::middleware;
 use axum::routing::{delete, get, post};
 use axum::Router;
-use mewser_core::{load_config, CoreConfig, CoreError, MasterDnsController};
+use mewser_core::{load_config, BookmarkStore, CoreConfig, CoreError, MasterDnsController};
 use tokio::net::TcpListener;
 use tokio::sync::{oneshot, RwLock};
 use tokio::task::JoinHandle;
@@ -16,6 +16,10 @@ use crate::error::DaemonError;
 use crate::routes_api::{
     connect_handler, disconnect_handler, events_handler, get_config_handler, post_config_handler,
     status_handler,
+};
+use crate::routes_bookmarks::{
+    delete_bookmark_handler, list_bookmarks_handler, read_bookmark_handler, save_bookmark_handler,
+    ArticleCache,
 };
 use crate::routes_pages::{
     asset_handler, go_handler, home_handler, read_handler, search_handler, settings_handler,
@@ -27,6 +31,7 @@ use crate::routes_profiles::{
 use crate::routes_scanner::{
     cancel_scan_handler, scan_status_handler, start_scan_handler, ScannerState,
 };
+use crate::routes_stats::{stats_handler, StatsState};
 use crate::state::DaemonState;
 
 pub const DEFAULT_DAEMON_BIND: &str = "127.0.0.1:4041";
@@ -101,6 +106,15 @@ pub async fn start_daemon(config: DaemonConfig) -> Result<DaemonHandle, DaemonEr
     let bootstrap_token = auth.bootstrap_token().unwrap_or_default();
     let controller = Arc::new(MasterDnsController::new());
     let scanner = Arc::new(ScannerState::new());
+    let stats = Arc::new(StatsState::new());
+    let bookmarks_dir = config
+        .config_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| std::path::Path::new("."))
+        .join("bookmarks");
+    let bookmarks = BookmarkStore::new(bookmarks_dir);
+    let article_cache = Arc::new(ArticleCache::new());
 
     let state = Arc::new(DaemonState {
         config: RwLock::new(core_config),
@@ -108,6 +122,9 @@ pub async fn start_daemon(config: DaemonConfig) -> Result<DaemonHandle, DaemonEr
         masterdns_binary: config.masterdns_binary,
         controller: Arc::clone(&controller),
         scanner,
+        stats,
+        bookmarks,
+        article_cache,
         allow_loopback_target: config.allow_loopback_target,
         auth: Arc::clone(&auth),
     });
@@ -118,9 +135,16 @@ pub async fn start_daemon(config: DaemonConfig) -> Result<DaemonHandle, DaemonEr
         .route("/go", get(go_handler))
         .route("/search", get(search_handler))
         .route("/read", get(read_handler))
+        .route("/bookmarks/{id}", get(read_bookmark_handler))
         .route("/settings", get(settings_handler))
         .route("/assets/{*path}", get(asset_handler))
         .route("/api/status", get(status_handler))
+        .route("/api/stats", get(stats_handler))
+        .route(
+            "/api/bookmarks",
+            get(list_bookmarks_handler).post(save_bookmark_handler),
+        )
+        .route("/api/bookmarks/{id}", delete(delete_bookmark_handler))
         .route(
             "/api/config",
             get(get_config_handler).post(post_config_handler),

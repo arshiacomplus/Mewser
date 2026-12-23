@@ -4,11 +4,13 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{{TITLE}} - Mewser Reader</title>
+  <link rel="manifest" href="/assets/manifest.json">
   <link rel="icon" type="image/svg+xml" href="/assets/favicon.svg">
   <link rel="stylesheet" href="/assets/style.css">
   <script defer src="/assets/app.js"></script>
+  <script defer src="/assets/features.js"></script>
 </head>
-<body>
+<body data-page="reader">
   <header class="topbar topbar-reader">
     <div class="topbar-nav">
       <a class="brand" href="/" aria-label="Mewser Home">Mewser</a>
@@ -23,6 +25,24 @@
     </div>
   </header>
   <article class="reader-article">
+    <div class="reader-toolbar">
+      <span class="reader-time">{{READING_TIME}}</span>
+      <div class="reader-toolbar-group">
+        <span class="width-toggle" role="group" aria-label="Reading width">
+          <button type="button" class="width-btn" data-width-opt="compact" aria-pressed="false">Compact</button>
+          <button type="button" class="width-btn" data-width-opt="normal" aria-pressed="true">Normal</button>
+          <button type="button" class="width-btn" data-width-opt="wide" aria-pressed="false">Wide</button>
+        </span>
+        <button
+          type="button"
+          id="btn-save-offline"
+          class="btn save-btn"
+          data-url="{{SOURCE_URL}}"
+          data-saved-id="{{SAVED_ID}}"
+          aria-pressed="{{SAVE_PRESSED}}"
+        >{{SAVE_LABEL}}</button>
+      </div>
+    </div>
     <h1 class="reader-title" dir="auto">{{TITLE}}</h1>
     <div class="reader-meta">{{DOMAIN}} &middot; {{SOURCE_URL}}</div>
     {{DESCRIPTION_HTML}}
@@ -32,5 +52,14 @@
     </section>
     {{LINKS_HTML}}
   </article>
+  <footer class="stats-bar" data-stats-bar>
+    <span data-tunnel-status data-state="disconnected">Disconnected</span>
+    <span>&middot;</span>
+    <span data-stat-latency>&mdash;</span>
+    <span>&middot;</span>
+    <span data-stat-last>Page zstd: &mdash;</span>
+    <span>&middot;</span>
+    <span data-stat-total>Session: 0 B</span>
+  </footer>
 </body>
 </html>

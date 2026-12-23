@@ -4,11 +4,13 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{{QUERY}} - Mewser Search</title>
+  <link rel="manifest" href="/assets/manifest.json">
   <link rel="icon" type="image/svg+xml" href="/assets/favicon.svg">
   <link rel="stylesheet" href="/assets/style.css">
   <script defer src="/assets/app.js"></script>
+  <script defer src="/assets/features.js"></script>
 </head>
-<body>
+<body data-page="search">
   <header class="topbar topbar-search">
     <a class="brand" href="/" aria-label="Mewser Home">Mewser</a>
     <form class="omnibox omnibox-compact" action="/go" method="get" role="search">
@@ -23,11 +25,21 @@
     </div>
   </header>
   <main class="container">
+    <div class="filter-chips filter-chips-left" data-filter-chips aria-label="Search scope"></div>
     <div class="search-meta">Page {{PAGE}} &middot; Engine: {{ENGINE}}</div>
     {{RESULTS_HTML}}
     <nav class="pagination" aria-label="Pagination">
       {{PAGINATION_HTML}}
     </nav>
   </main>
+  <footer class="stats-bar" data-stats-bar>
+    <span data-tunnel-status data-state="disconnected">Disconnected</span>
+    <span>&middot;</span>
+    <span data-stat-latency>&mdash;</span>
+    <span>&middot;</span>
+    <span data-stat-last>Page zstd: &mdash;</span>
+    <span>&middot;</span>
+    <span data-stat-total>Session: 0 B</span>
+  </footer>
 </body>
 </html>

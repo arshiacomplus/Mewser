@@ -4,11 +4,13 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Mewser</title>
+  <link rel="manifest" href="/assets/manifest.json">
   <link rel="icon" type="image/svg+xml" href="/assets/favicon.svg">
   <link rel="stylesheet" href="/assets/style.css">
   <script defer src="/assets/app.js"></script>
+  <script defer src="/assets/features.js"></script>
 </head>
-<body class="home-body">
+<body class="home-body" data-page="home">
   <header class="topbar topbar-home">
     <div class="topbar-actions">
       <select class="profile-switcher" aria-label="Active profile" data-profile-switcher hidden></select>
@@ -31,7 +33,26 @@
       >
       <button type="submit" class="btn btn-primary">Go</button>
     </form>
+    <div class="filter-chips" data-filter-chips aria-label="Search scope"></div>
+    <div class="recent-searches" data-recent-searches hidden>
+      <span class="recent-label">Recent:</span>
+      <div class="recent-list" data-recent-list></div>
+      <button type="button" class="recent-clear" data-recent-clear>Clear</button>
+    </div>
+    <section class="saved-section" data-saved-library hidden>
+      <h2 class="saved-heading">Saved Offline</h2>
+      <div class="saved-list" data-saved-list></div>
+    </section>
     <p class="home-hint">Text-first offline reader over MasterDNS tunnel.</p>
   </main>
+  <footer class="stats-bar" data-stats-bar>
+    <span data-tunnel-status data-state="disconnected">Disconnected</span>
+    <span>&middot;</span>
+    <span data-stat-latency>&mdash;</span>
+    <span>&middot;</span>
+    <span data-stat-last>Page zstd: &mdash;</span>
+    <span>&middot;</span>
+    <span data-stat-total>Session: 0 B</span>
+  </footer>
 </body>
 </html>

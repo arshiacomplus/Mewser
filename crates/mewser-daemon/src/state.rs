@@ -4,13 +4,16 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use mewser_core::{
-    ConnectionBackend, CoreConfig, CoreError, GatewayClient, MasterDnsController, Profile,
+    BookmarkStore, ConnectionBackend, CoreConfig, CoreError, GatewayClient, MasterDnsController,
+    Profile,
 };
 use tokio::sync::RwLock;
 
 use crate::auth::AuthState;
 use crate::error::DaemonError;
+use crate::routes_bookmarks::ArticleCache;
 use crate::routes_scanner::ScannerState;
+use crate::routes_stats::StatsState;
 
 pub struct DaemonState {
     pub config: RwLock<CoreConfig>,
@@ -18,6 +21,9 @@ pub struct DaemonState {
     pub masterdns_binary: Option<PathBuf>,
     pub controller: Arc<MasterDnsController>,
     pub scanner: Arc<ScannerState>,
+    pub stats: Arc<StatsState>,
+    pub bookmarks: BookmarkStore,
+    pub article_cache: Arc<ArticleCache>,
     pub allow_loopback_target: bool,
     pub auth: Arc<AuthState>,
 }

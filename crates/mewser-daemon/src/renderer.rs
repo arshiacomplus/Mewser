@@ -1,5 +1,6 @@
 use std::fmt::Write;
 
+use mewser_core::estimate_word_count;
 use mewser_proto::{ContentBlock, ExtractedPage, SearchResponse};
 use rust_embed::RustEmbed;
 use url::Url;
@@ -111,9 +112,19 @@ pub fn render_search_results(resp: &SearchResponse, query: &str) -> String {
         .replace("{{PAGINATION_HTML}}", &pagination_html)
 }
 
-pub fn render_reader_page(page: &ExtractedPage) -> String {
+pub fn render_reader_page(page: &ExtractedPage, saved_id: Option<&str>) -> String {
     let template = get_asset_text("reader.html")
         .unwrap_or_else(|| "<!doctype html><html><body>{{CONTENT_HTML}}</body></html>".into());
+
+    let words = estimate_word_count(page);
+    let reading_mins = words.max(1).div_ceil(200);
+    let reading_time = format!("{reading_mins} min read");
+    let save_label = if saved_id.is_some() {
+        "Saved Offline"
+    } else {
+        "Save Offline"
+    };
+    let save_pressed = if saved_id.is_some() { "true" } else { "false" };
 
     let domain = Url::parse(&page.url)
         .ok()
@@ -139,7 +150,7 @@ pub fn render_reader_page(page: &ExtractedPage) -> String {
         _ => String::new(),
     };
 
-    let toc_html = if page.headings.is_empty() {
+    let toc_html = if page.headings.len() < 2 {
         String::new()
     } else {
         let mut s = String::from(r#"<details class="toc"><summary>Contents</summary><ul>"#);
@@ -228,6 +239,10 @@ pub fn render_reader_page(page: &ExtractedPage) -> String {
         .replace("{{TITLE}}", &escape_html(title))
         .replace("{{DOMAIN}}", &escape_html(&domain))
         .replace("{{SOURCE_URL}}", &escape_html(&page.url))
+        .replace("{{READING_TIME}}", &reading_time)
+        .replace("{{SAVED_ID}}", &escape_html(saved_id.unwrap_or("")))
+        .replace("{{SAVE_LABEL}}", save_label)
+        .replace("{{SAVE_PRESSED}}", save_pressed)
         .replace("{{DESCRIPTION_HTML}}", &description_html)
         .replace("{{TOC_HTML}}", &toc_html)
         .replace("{{CONTENT_HTML}}", &content_html)
@@ -241,7 +256,7 @@ pub fn render_error_page(title: &str, message: &str, back_url: &str) -> String {
         "/"
     };
     format!(
-        r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{} - Mewser</title><link rel="icon" type="image/svg+xml" href="/assets/favicon.svg"><link rel="stylesheet" href="/assets/style.css"></head><body><main class="error-box"><h1>{}</h1><p>{}</p><a class="btn" href="{}">Back</a></main></body></html>"#,
+        r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{} - Mewser</title><link rel="manifest" href="/assets/manifest.json"><link rel="icon" type="image/svg+xml" href="/assets/favicon.svg"><link rel="stylesheet" href="/assets/style.css"></head><body><main class="error-box"><h1>{}</h1><p>{}</p><a class="btn" href="{}">Back</a></main></body></html>"#,
         escape_html(title),
         escape_html(title),
         escape_html(message),

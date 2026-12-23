@@ -78,7 +78,11 @@
 
   function startEventStream() {
     if (!window.EventSource) return;
-    if (!document.querySelector("[data-tunnel-status]") && !document.getElementById("log-output")) {
+    if (
+      !document.querySelector("[data-tunnel-status]") &&
+      !document.querySelector("[data-stats-bar]") &&
+      !document.getElementById("log-output")
+    ) {
       return;
     }
     const source = new EventSource("/api/events");
@@ -89,6 +93,11 @@
     });
     source.addEventListener("log", (ev) => {
       appendLogLine(ev.data);
+    });
+    source.addEventListener("stats", (ev) => {
+      try {
+        document.dispatchEvent(new CustomEvent("mewser:stats", { detail: JSON.parse(ev.data) }));
+      } catch (_) {}
     });
     source.addEventListener("scan_progress", (ev) => {
       try {

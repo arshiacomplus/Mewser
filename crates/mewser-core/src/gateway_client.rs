@@ -1,14 +1,24 @@
 use std::fmt;
-use std::time::Duration;
+use std::io::Read;
+use std::time::{Duration, Instant};
 
 use mewser_proto::{
-    decode_zstd_json, ApiError, ExtractRequest, ExtractedPage, HealthResponse, ProtoError,
-    SearchRequest, SearchResponse, CONTENT_ENCODING_ZSTD,
+    ApiError, ExtractRequest, ExtractedPage, HealthResponse, ProtoError, SearchRequest,
+    SearchResponse, CONTENT_ENCODING_ZSTD,
 };
 use reqwest::header::{ACCEPT_ENCODING, CONTENT_ENCODING, CONTENT_TYPE};
 use reqwest::{Client, Proxy, RequestBuilder, Response};
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use url::Url;
+
+/// Transfer and latency metrics captured for a single gateway request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct FetchMetrics {
+    pub wire_bytes: u64,
+    pub raw_bytes: u64,
+    pub latency_ms: u64,
+}
 
 use crate::config::{ConnectionBackend, Profile, TunnelTransport};
 use crate::error::CoreError;
@@ -149,10 +159,19 @@ impl GatewayClient {
         let url = format!("{}/health", self.base_url);
         let req = self.apply_headers(self.client.get(url));
         let resp = self.send(req).await?;
-        self.decode_response(resp).await
+        let (health, _) = self.decode_response_with_metrics(resp).await?;
+        Ok(health)
     }
 
     pub async fn extract(&self, req: &ExtractRequest) -> Result<ExtractedPage, CoreError> {
+        let (page, _) = self.extract_with_metrics(req).await?;
+        Ok(page)
+    }
+
+    pub async fn extract_with_metrics(
+        &self,
+        req: &ExtractRequest,
+    ) -> Result<(ExtractedPage, FetchMetrics), CoreError> {
         if !self.allow_loopback_target {
             validate_target_url(&req.url)?;
         }
@@ -163,11 +182,22 @@ impl GatewayClient {
             .apply_headers(self.client.post(url))
             .header(CONTENT_TYPE, "application/json")
             .body(body);
+        let started = Instant::now();
         let resp = self.send(builder).await?;
-        self.decode_response(resp).await
+        let (page, mut metrics) = self.decode_response_with_metrics(resp).await?;
+        metrics.latency_ms = started.elapsed().as_millis() as u64;
+        Ok((page, metrics))
     }
 
     pub async fn search(&self, req: &SearchRequest) -> Result<SearchResponse, CoreError> {
+        let (resp, _) = self.search_with_metrics(req).await?;
+        Ok(resp)
+    }
+
+    pub async fn search_with_metrics(
+        &self,
+        req: &SearchRequest,
+    ) -> Result<(SearchResponse, FetchMetrics), CoreError> {
         let body = serde_json::to_vec(req)
             .map_err(|e| CoreError::Proto(ProtoError::Serialization(e.to_string())))?;
         let url = format!("{}/search", self.base_url);
@@ -175,8 +205,11 @@ impl GatewayClient {
             .apply_headers(self.client.post(url))
             .header(CONTENT_TYPE, "application/json")
             .body(body);
+        let started = Instant::now();
         let resp = self.send(builder).await?;
-        self.decode_response(resp).await
+        let (search, mut metrics) = self.decode_response_with_metrics(resp).await?;
+        metrics.latency_ms = started.elapsed().as_millis() as u64;
+        Ok((search, metrics))
     }
 
     fn apply_headers(&self, builder: RequestBuilder) -> RequestBuilder {
@@ -194,31 +227,42 @@ impl GatewayClient {
         })
     }
 
-    async fn decode_response<T: DeserializeOwned>(
+    async fn decode_response_with_metrics<T: DeserializeOwned>(
         &self,
         mut resp: Response,
-    ) -> Result<T, CoreError> {
+    ) -> Result<(T, FetchMetrics), CoreError> {
         let status = resp.status();
         let is_zstd = is_zstd_response(&resp);
         let bytes = self.read_capped_body(&mut resp).await?;
+        let wire_bytes = bytes.len() as u64;
 
         if !status.is_success() {
-            let err = match decode_body::<ApiError>(&bytes, is_zstd, self.max_response_bytes) {
-                Ok(api_err) => CoreError::Gateway {
-                    status: status.as_u16(),
-                    code: Some(api_err.code),
-                    message: redact_secrets(&api_err.message, &self.secrets),
-                },
-                Err(_) => CoreError::Gateway {
-                    status: status.as_u16(),
-                    code: None,
-                    message: format!("HTTP {}", status.as_u16()),
-                },
-            };
+            let err =
+                match decode_body_with_size::<ApiError>(&bytes, is_zstd, self.max_response_bytes) {
+                    Ok((api_err, _)) => CoreError::Gateway {
+                        status: status.as_u16(),
+                        code: Some(api_err.code),
+                        message: redact_secrets(&api_err.message, &self.secrets),
+                    },
+                    Err(_) => CoreError::Gateway {
+                        status: status.as_u16(),
+                        code: None,
+                        message: format!("HTTP {}", status.as_u16()),
+                    },
+                };
             return Err(err);
         }
 
-        decode_body(&bytes, is_zstd, self.max_response_bytes).map_err(CoreError::Proto)
+        let (value, raw_bytes) = decode_body_with_size(&bytes, is_zstd, self.max_response_bytes)
+            .map_err(CoreError::Proto)?;
+        Ok((
+            value,
+            FetchMetrics {
+                wire_bytes,
+                raw_bytes,
+                latency_ms: 0,
+            },
+        ))
     }
 
     async fn read_capped_body(&self, resp: &mut Response) -> Result<Vec<u8>, CoreError> {
@@ -283,18 +327,32 @@ fn is_zstd_response(resp: &Response) -> bool {
         .is_some_and(|v| v.trim().eq_ignore_ascii_case(CONTENT_ENCODING_ZSTD))
 }
 
-fn decode_body<T: DeserializeOwned>(
+fn decode_body_with_size<T: DeserializeOwned>(
     bytes: &[u8],
     is_zstd: bool,
     max_bytes: usize,
-) -> Result<T, ProtoError> {
+) -> Result<(T, u64), ProtoError> {
     if is_zstd {
-        decode_zstd_json(bytes, max_bytes)
+        let decoder = zstd::stream::read::Decoder::new(bytes)
+            .map_err(|e| ProtoError::Decompression(e.to_string()))?;
+        let mut raw = Vec::new();
+        decoder
+            .take((max_bytes as u64).saturating_add(1))
+            .read_to_end(&mut raw)
+            .map_err(|e| ProtoError::Decompression(e.to_string()))?;
+        if raw.len() > max_bytes {
+            return Err(ProtoError::PayloadTooLarge { limit: max_bytes });
+        }
+        let value =
+            serde_json::from_slice(&raw).map_err(|e| ProtoError::Serialization(e.to_string()))?;
+        Ok((value, raw.len() as u64))
     } else {
         if bytes.len() > max_bytes {
             return Err(ProtoError::PayloadTooLarge { limit: max_bytes });
         }
-        serde_json::from_slice(bytes).map_err(|e| ProtoError::Serialization(e.to_string()))
+        let value =
+            serde_json::from_slice(bytes).map_err(|e| ProtoError::Serialization(e.to_string()))?;
+        Ok((value, bytes.len() as u64))
     }
 }
 

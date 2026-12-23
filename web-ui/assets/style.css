@@ -52,6 +52,8 @@ body {
   color: var(--text);
   font: 16px/1.55 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   min-height: 100vh;
+  display: flex;
+  flex-direction: column;
 }
 
 a {
@@ -701,6 +703,220 @@ html[data-theme="dark"] .backend-tab:has(input:checked) {
 .scan-badge[data-status="refused"] {
   background: var(--warn-bg);
   color: var(--warn);
+}
+
+/* Reader Width & Toolbar */
+html[data-reader-width="compact"] .reader-article {
+  max-width: 580px;
+}
+
+html[data-reader-width="wide"] .reader-article {
+  max-width: 960px;
+}
+
+.reader-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+  margin-bottom: 1rem;
+  padding-bottom: 0.65rem;
+  border-bottom: 1px solid var(--border);
+  font-size: 0.85rem;
+}
+
+.reader-time {
+  color: var(--muted);
+}
+
+.reader-toolbar-group {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.width-toggle {
+  display: inline-flex;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  overflow: hidden;
+  background: var(--surface);
+}
+
+.width-btn {
+  border: none;
+  background: transparent;
+  padding: 0.25rem 0.65rem;
+  font-size: 0.8rem;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.width-btn[aria-pressed="true"] {
+  background: var(--surface-alt);
+  color: var(--text);
+  font-weight: 600;
+}
+
+.save-btn {
+  padding: 0.3rem 0.75rem;
+  font-size: 0.82rem;
+}
+
+.save-btn[aria-pressed="true"] {
+  background: var(--ok-bg);
+  color: var(--ok);
+  border-color: transparent;
+}
+
+/* Filter Chips, Recent Searches & Saved Offline */
+.filter-chips {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.4rem;
+  flex-wrap: wrap;
+  margin-top: 0.85rem;
+}
+
+.filter-chips-left {
+  justify-content: flex-start;
+  margin-top: 0;
+  margin-bottom: 0.9rem;
+}
+
+.filter-chip {
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--muted);
+  border-radius: 999px;
+  padding: 0.22rem 0.7rem;
+  font-size: 0.82rem;
+  cursor: pointer;
+}
+
+.filter-chip[aria-pressed="true"] {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+}
+
+html[data-theme="dark"] .filter-chip[aria-pressed="true"] {
+  color: #181a1b;
+}
+
+.recent-searches {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.4rem;
+  flex-wrap: wrap;
+  margin-top: 0.9rem;
+  max-width: 620px;
+  font-size: 0.82rem;
+}
+
+.recent-label {
+  color: var(--muted);
+}
+
+.recent-list {
+  display: flex;
+  gap: 0.35rem;
+  flex-wrap: wrap;
+}
+
+.recent-pill {
+  padding: 0.16rem 0.6rem;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+}
+
+.recent-clear {
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  font-size: 0.8rem;
+  cursor: pointer;
+  text-decoration: underline;
+}
+
+.saved-section {
+  width: 100%;
+  max-width: 620px;
+  margin-top: 2rem;
+  padding: 0.95rem 1.05rem;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface);
+}
+
+.saved-heading {
+  margin: 0 0 0.65rem;
+  font-size: 0.92rem;
+  color: var(--muted);
+  font-weight: 600;
+}
+
+.saved-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.saved-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.45rem 0.6rem;
+  border-radius: 8px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+}
+
+.saved-info {
+  min-width: 0;
+  flex: 1;
+}
+
+.saved-title {
+  display: block;
+  font-size: 0.92rem;
+  font-weight: 500;
+  color: var(--link);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.saved-meta {
+  font-size: 0.78rem;
+  color: var(--muted);
+}
+
+.saved-del {
+  padding: 0.22rem 0.6rem;
+  font-size: 0.78rem;
+}
+
+/* Minimal Stats Bar */
+.stats-bar {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+  padding: 0.45rem 1rem;
+  border-top: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 0.78rem;
+  margin-top: auto;
 }
 
 @media (max-width: 640px) {

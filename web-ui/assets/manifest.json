@@ -1,0 +1,15 @@
+{
+  "name": "Mewser",
+  "short_name": "Mewser",
+  "start_url": "/",
+  "display": "standalone",
+  "theme_color": "#181A1B",
+  "background_color": "#181A1B",
+  "icons": [
+    {
+      "src": "/assets/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ]
+}

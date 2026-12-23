@@ -1,5 +1,6 @@
 //! Core async networking, tunnel controller, and configuration for Mewser v2.
 
+pub mod bookmarks;
 pub mod config;
 pub mod dns_wire;
 pub mod error;
@@ -10,13 +11,14 @@ pub mod resolver_scanner;
 pub mod security;
 pub mod share_uri;
 
+pub use bookmarks::{estimate_word_count, BookmarkMeta, BookmarkStore, MAX_BOOKMARKS};
 pub use config::{
     load_config, parse_config, redact_proxy_url, save_config, ConnectionBackend, CoreConfig,
     MasterDnsProfile, Profile, Socks5Auth, TunnelTransport,
 };
 pub use error::CoreError;
 pub use gateway_client::{
-    normalize_gateway_url, validate_proxy_url, GatewayClient, GatewayClientConfig,
+    normalize_gateway_url, validate_proxy_url, FetchMetrics, GatewayClient, GatewayClientConfig,
 };
 pub use masterdns::{MasterDnsController, MasterDnsLaunchSpec, TunnelState};
 pub use masterdns_config::{

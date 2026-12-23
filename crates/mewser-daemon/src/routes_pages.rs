@@ -78,11 +78,14 @@ pub async fn search_handler(
     match state
         .execute_with_failover(|client| {
             let req = req.clone();
-            async move { client.search(&req).await }
+            async move { client.search_with_metrics(&req).await }
         })
         .await
     {
-        Ok(resp) => Html(render_search_results(&resp, trimmed)).into_response(),
+        Ok((resp, metrics)) => {
+            state.stats.record(metrics);
+            Html(render_search_results(&resp, trimmed)).into_response()
+        }
         Err(err) => (
             StatusCode::BAD_GATEWAY,
             Html(render_error_page("Search Failed", &err.to_string(), "/")),
@@ -126,11 +129,16 @@ pub async fn read_handler(
     match state
         .execute_with_failover(|client| {
             let req = req.clone();
-            async move { client.extract(&req).await }
+            async move { client.extract_with_metrics(&req).await }
         })
         .await
     {
-        Ok(page) => Html(render_reader_page(&page)).into_response(),
+        Ok((page, metrics)) => {
+            state.stats.record(metrics);
+            state.article_cache.insert(page.clone());
+            let saved_id = state.bookmarks.find_id_by_url(&page.url).ok().flatten();
+            Html(render_reader_page(&page, saved_id.as_deref())).into_response()
+        }
         Err(err) => (
             StatusCode::BAD_GATEWAY,
             Html(render_error_page("Read Failed", &err.to_string(), "/")),
@@ -163,6 +171,10 @@ fn content_type_for(path: &str) -> &'static str {
         "image/svg+xml"
     } else if path.ends_with(".png") {
         "image/png"
+    } else if path.ends_with("manifest.json") {
+        "application/manifest+json; charset=utf-8"
+    } else if path.ends_with(".json") {
+        "application/json; charset=utf-8"
     } else {
         "text/plain; charset=utf-8"
     }

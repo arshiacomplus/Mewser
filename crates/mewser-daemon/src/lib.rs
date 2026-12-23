@@ -4,9 +4,11 @@ pub mod auth;
 pub mod error;
 pub mod renderer;
 pub mod routes_api;
+pub mod routes_bookmarks;
 pub mod routes_pages;
 pub mod routes_profiles;
 pub mod routes_scanner;
+pub mod routes_stats;
 pub mod server;
 pub mod state;
 

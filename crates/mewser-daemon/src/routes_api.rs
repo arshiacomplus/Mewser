@@ -146,6 +146,7 @@ pub async fn events_handler(
     let state_rx = state.controller.subscribe_state();
     let logs_rx = state.controller.subscribe_logs();
     let scan_rx = state.scanner.subscribe_events();
+    let stats_rx = state.stats.subscribe();
 
     let state_stream = WatchStream::new(state_rx).map(|st| {
         let data = serde_json::to_string(&st).unwrap_or_else(|_| "\"Disconnected\"".into());
@@ -175,7 +176,23 @@ pub async fn events_handler(
         Err(_) => None,
     });
 
-    Sse::new(state_stream.merge(log_stream).merge(scan_stream)).keep_alive(KeepAlive::default())
+    let stats_stream = BroadcastStream::new(stats_rx).filter_map(|item| match item {
+        Ok(snap) => {
+            let data = serde_json::to_string(&snap).unwrap_or_else(|_| "{}".into());
+            Some(Ok::<Event, Infallible>(
+                Event::default().event("stats").data(data),
+            ))
+        }
+        Err(_) => None,
+    });
+
+    Sse::new(
+        state_stream
+            .merge(log_stream)
+            .merge(scan_stream)
+            .merge(stats_stream),
+    )
+    .keep_alive(KeepAlive::default())
 }
 
 fn build_status(state: &DaemonState, cfg: &CoreConfig) -> StatusResponse {
