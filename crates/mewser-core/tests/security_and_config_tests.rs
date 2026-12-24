@@ -380,3 +380,68 @@ fn share_uri_round_trips_all_backends_and_rejects_invalid() {
         assert!(decode_profile_uri(bad).is_err(), "expected err for {bad}");
     }
 }
+
+#[test]
+fn master_dns_tag_serializes_canonical_and_accepts_legacy_alias() {
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    use base64::Engine;
+
+    let profile = Profile {
+        id: "m1".into(),
+        name: "Tunnel".into(),
+        backend: ConnectionBackend::MasterDns {
+            domain: "t.example.org".into(),
+            resolvers: vec!["1.1.1.1:53".into()],
+            encryption_method: 1,
+            encryption_key: "secret".into(),
+            transport: TunnelTransport::FixedTcp {
+                endpoint: "127.0.0.1:4040".parse().expect("addr"),
+            },
+            extra_args: vec![],
+        },
+        gateway_auth_token: None,
+    };
+
+    assert_eq!(profile.backend_kind(), "master_dns");
+    let json = serde_json::to_value(&profile.backend).expect("serialize backend");
+    assert_eq!(json["type"], "master_dns");
+
+    // Config deserialization accepts both canonical "master_dns" and alias "masterdns"
+    for tag in ["master_dns", "masterdns"] {
+        let cfg_json = format!(
+            r#"{{
+                "active_profile_id": "m1",
+                "profiles": [{{
+                    "id": "m1",
+                    "name": "Tunnel",
+                    "backend": {{
+                        "type": "{tag}",
+                        "domain": "t.example.org",
+                        "resolvers": ["1.1.1.1:53"],
+                        "encryption_method": 1,
+                        "encryption_key": "secret",
+                        "transport": {{ "type": "fixed_tcp", "endpoint": "127.0.0.1:4040" }}
+                    }}
+                }}]
+            }}"#
+        );
+        let parsed = parse_config(&cfg_json).expect("parse config with tag");
+        assert!(matches!(
+            parsed.profiles[0].backend,
+            ConnectionBackend::MasterDns { .. }
+        ));
+
+        let payload_json = format!(
+            r#"{{"name":"Tunnel","backend":{{"type":"{tag}","domain":"t.example.org","resolvers":["1.1.1.1:53"],"encryption_method":1,"encryption_key":"secret","transport":{{"type":"fixed_tcp","endpoint":"127.0.0.1:4040"}}}}}}"#
+        );
+        let uri = format!(
+            "{SHARE_URI_PREFIX}{}",
+            URL_SAFE_NO_PAD.encode(payload_json.as_bytes())
+        );
+        let decoded = decode_profile_uri(&uri).expect("decode uri with tag");
+        assert!(matches!(
+            decoded.backend,
+            ConnectionBackend::MasterDns { .. }
+        ));
+    }
+}

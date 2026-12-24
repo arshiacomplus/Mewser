@@ -852,7 +852,7 @@ if with_mdns:
     payload = {
         "name": domain,
         "backend": {
-            "type": "masterdns",
+            "type": "master_dns",
             "domain": domain,
             "resolvers": ["1.1.1.1:53", "8.8.8.8:53"],
             "encryption_method": int(os.environ["ENCRYPTION_METHOD"]),
@@ -907,7 +907,7 @@ PY
         else
             transport_json="{\"type\":\"socks5\",\"proxy_addr\":\"127.0.0.1:1080\",\"gateway_endpoint\":\"$(json_escape "${PUBLIC_ENDPOINT}")\"}"
         fi
-        json="{\"name\":\"${dom_esc}\",\"backend\":{\"type\":\"masterdns\",\"domain\":\"${dom_esc}\",\"resolvers\":[\"1.1.1.1:53\",\"8.8.8.8:53\"],\"encryption_method\":${ENCRYPTION_METHOD},\"encryption_key\":\"${key_esc}\",\"transport\":${transport_json}}${tok_part}}"
+        json="{\"name\":\"${dom_esc}\",\"backend\":{\"type\":\"master_dns\",\"domain\":\"${dom_esc}\",\"resolvers\":[\"1.1.1.1:53\",\"8.8.8.8:53\"],\"encryption_method\":${ENCRYPTION_METHOD},\"encryption_key\":\"${key_esc}\",\"transport\":${transport_json}}${tok_part}}"
     else
         local gw_url label addr_esc
         if [[ -n "${TLS_DOMAIN}" ]]; then

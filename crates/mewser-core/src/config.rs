@@ -86,6 +86,7 @@ impl fmt::Debug for MasterDnsProfile {
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ConnectionBackend {
+    #[serde(alias = "masterdns")]
     MasterDns {
         domain: String,
         #[serde(default)]
@@ -185,7 +186,7 @@ impl Profile {
 
     pub fn backend_kind(&self) -> &'static str {
         match &self.backend {
-            ConnectionBackend::MasterDns { .. } => "masterdns",
+            ConnectionBackend::MasterDns { .. } => "master_dns",
             ConnectionBackend::CustomProxy { .. } => "custom_proxy",
             ConnectionBackend::Direct { .. } => "direct",
         }

@@ -82,20 +82,54 @@ jobs:
         with:
           gradle-version: '8.7'
 
-      - name: Build Debug APK
+      - name: Configure Release Signing
+        env:
+          ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -n "${ANDROID_KEYSTORE_B64}" ]; then
+            KEYSTORE_FILE="${RUNNER_TEMP}/mewser-release.jks"
+            printf '%s' "${ANDROID_KEYSTORE_B64}" | base64 --decode > "${KEYSTORE_FILE}"
+            echo "MEWSER_KEYSTORE_PATH=${KEYSTORE_FILE}" >> "${GITHUB_ENV}"
+            echo "MEWSER_KEYSTORE_PASSWORD=${ANDROID_KEYSTORE_PASSWORD}" >> "${GITHUB_ENV}"
+            echo "MEWSER_KEY_ALIAS=${ANDROID_KEY_ALIAS}" >> "${GITHUB_ENV}"
+            echo "MEWSER_KEY_PASSWORD=${ANDROID_KEY_PASSWORD}" >> "${GITHUB_ENV}"
+            echo "BUILD_MODE=release" >> "${GITHUB_ENV}"
+            echo "Release signing configured."
+          else
+            echo "::warning::ANDROID_KEYSTORE_B64 secret is not set; falling back to debug APK."
+            echo "BUILD_MODE=debug" >> "${GITHUB_ENV}"
+          fi
+
+      - name: Build Signed Release APK
+        if: env.BUILD_MODE == 'release'
+        run: gradle -p android assembleRelease --no-daemon
+
+      - name: Build Debug APK (Fallback)
+        if: env.BUILD_MODE != 'release'
         run: gradle -p android assembleDebug --no-daemon
+
+      - name: Cleanup Temporary Keystore
+        if: always() && env.MEWSER_KEYSTORE_PATH != ''
+        run: rm -f "${MEWSER_KEYSTORE_PATH}"
 
       - name: Stage APK Artifact
         run: |
           mkdir -p dist
-          cp android/app/build/outputs/apk/debug/app-debug.apk dist/mewser-android-arm64-debug.apk
-          ls -lh dist/mewser-android-arm64-debug.apk
+          if [ "${BUILD_MODE}" = "release" ]; then
+            cp android/app/build/outputs/apk/release/app-release.apk dist/mewser-android-arm64.apk
+          else
+            cp android/app/build/outputs/apk/debug/app-debug.apk dist/mewser-android-arm64-debug.apk
+          fi
+          ls -lh dist/*.apk
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: mewser-android-arm64-debug
-          path: dist/mewser-android-arm64-debug.apk
+          name: mewser-android-arm64
+          path: dist/*.apk
 
       - name: Attach APK to GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
@@ -103,4 +137,4 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         with:
-          files: dist/mewser-android-arm64-debug.apk
+          files: dist/*.apk

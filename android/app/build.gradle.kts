@@ -19,9 +19,26 @@ android {
         }
     }
 
+    val releaseKeystorePath = System.getenv("MEWSER_KEYSTORE_PATH")?.trim().orEmpty()
+    val hasReleaseKeystore = releaseKeystorePath.isNotEmpty() && file(releaseKeystorePath).exists()
+
+    signingConfigs {
+        if (hasReleaseKeystore) {
+            create("release") {
+                storeFile = file(releaseKeystorePath)
+                storePassword = System.getenv("MEWSER_KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("MEWSER_KEY_ALIAS")
+                keyPassword = System.getenv("MEWSER_KEY_PASSWORD")
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = false
+            if (hasReleaseKeystore) {
+                signingConfig = signingConfigs.getByName("release")
+            }
         }
     }
 

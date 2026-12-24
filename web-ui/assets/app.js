@@ -181,15 +181,16 @@
 
   function selectedBackend() {
     const checked = document.querySelector('input[name="backend-type"]:checked');
-    return checked ? checked.value : "masterdns";
+    return checked ? checked.value : "master_dns";
   }
 
   function setSelectedBackend(type) {
-    const radio = document.querySelector('input[name="backend-type"][value="' + type + '"]');
+    const canonical = type === "masterdns" ? "master_dns" : (type || "master_dns");
+    const radio = document.querySelector('input[name="backend-type"][value="' + canonical + '"]');
     if (radio) radio.checked = true;
-    document.getElementById("backend-masterdns").hidden = type !== "masterdns";
-    document.getElementById("backend-custom-proxy").hidden = type !== "custom_proxy";
-    document.getElementById("backend-direct").hidden = type !== "direct";
+    document.getElementById("backend-masterdns").hidden = canonical !== "master_dns";
+    document.getElementById("backend-custom-proxy").hidden = canonical !== "custom_proxy";
+    document.getElementById("backend-direct").hidden = canonical !== "direct";
   }
 
   function initSettings() {
@@ -229,7 +230,7 @@
         document.getElementById("profile-id").value = "";
         document.getElementById("profile-name").value = "";
         document.getElementById("gateway-token").value = "";
-        setSelectedBackend("masterdns");
+        setSelectedBackend("master_dns");
         toggleTransportFields();
         return;
       }
@@ -239,8 +240,9 @@
         profile.gateway_auth_token || currentCfg.gateway_auth_token || "";
 
       const b = profile.backend || { type: "direct", gateway_endpoint: "" };
-      setSelectedBackend(b.type || "masterdns");
-      if (b.type === "masterdns") {
+      const bType = b.type === "masterdns" ? "master_dns" : (b.type || "master_dns");
+      setSelectedBackend(bType);
+      if (bType === "master_dns") {
         document.getElementById("profile-domain").value = b.domain || "";
         document.getElementById("profile-resolvers").value = (b.resolvers || []).join("\n");
         document.getElementById("profile-enc-method").value = String(
@@ -272,7 +274,7 @@
       (currentCfg.profiles || []).forEach((p) => {
         const opt = document.createElement("option");
         opt.value = p.id;
-        opt.textContent = (p.name || p.id) + " (" + (p.backend ? p.backend.type : "masterdns") + ")";
+        opt.textContent = (p.name || p.id) + " (" + (p.backend ? p.backend.type : "master_dns") + ")";
         profileSelect.appendChild(opt);
       });
       if (currentCfg.active_profile_id) profileSelect.value = currentCfg.active_profile_id;
@@ -300,7 +302,7 @@
     function buildProfileFromForm() {
       const kind = selectedBackend();
       let backend;
-      if (kind === "masterdns") {
+      if (kind === "master_dns") {
         let transport;
         if (transportSel.value === "socks5") {
           const user = document.getElementById("socks-user").value.trim();
@@ -318,7 +320,7 @@
           };
         }
         backend = {
-          type: "masterdns",
+          type: "master_dns",
           domain: document.getElementById("profile-domain").value.trim(),
           resolvers: document.getElementById("profile-resolvers").value
             .split(/\r?\n/)
