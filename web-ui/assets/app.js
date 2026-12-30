@@ -44,27 +44,75 @@
 
   function formatTunnelState(raw) {
     if (typeof raw === "string") {
-      return { key: raw.toLowerCase(), label: raw };
+      const key = raw.toLowerCase();
+      if (key === "disconnected") return { key, short: "Offline", label: "Disconnected" };
+      if (key === "starting") return { key, short: "Connecting...", label: "Starting" };
+      if (key === "stopping") return { key, short: "Stopping...", label: "Stopping" };
+      return { key, short: raw, label: raw };
     }
     if (raw && typeof raw === "object") {
       if (raw.Connected) {
-        return { key: "connected", label: "Connected (" + raw.Connected.endpoint + ")" };
+        return {
+          key: "connected",
+          short: "Connected",
+          label: "Connected (" + raw.Connected.endpoint + ")",
+        };
       }
       if (raw.ConnectedExternal) {
-        return { key: "connected", label: "Connected (" + raw.ConnectedExternal.label + ")" };
+        return {
+          key: "connected",
+          short: "Connected",
+          label: "Connected (" + raw.ConnectedExternal.label + ")",
+        };
       }
       if (raw.Failed) {
-        return { key: "failed", label: "Failed: " + raw.Failed };
+        return { key: "failed", short: "Failed", label: "Failed: " + raw.Failed };
       }
     }
-    return { key: "disconnected", label: "Disconnected" };
+    return { key: "disconnected", short: "Offline", label: "Disconnected" };
   }
 
   function updateStatusPills(rawState) {
     const info = formatTunnelState(rawState);
     document.querySelectorAll("[data-tunnel-status]").forEach((el) => {
       el.setAttribute("data-state", info.key);
-      el.textContent = info.label;
+      el.title = info.label;
+      const labelEl = el.querySelector(".status-label");
+      if (labelEl) {
+        labelEl.textContent = info.short;
+      } else {
+        el.textContent = info.label;
+      }
+    });
+    document.dispatchEvent(new CustomEvent("mewser:state", { detail: { raw: rawState, info } }));
+  }
+
+  function initTunnelToggles() {
+    document.querySelectorAll("[data-tunnel-toggle]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const state = btn.getAttribute("data-state") || "disconnected";
+        if (state === "starting" || state === "stopping") return;
+        const endpoint = state === "connected" ? "/api/tunnel/disconnect" : "/api/tunnel/connect";
+        btn.disabled = true;
+        try {
+          const res = await fetch(endpoint, { method: "POST", credentials: "same-origin" });
+          if (!res.ok) {
+            let errMsg = "HTTP " + res.status;
+            try {
+              const text = await res.text();
+              if (text) {
+                const parsed = JSON.parse(text);
+                errMsg = parsed.message || text;
+              }
+            } catch (_) {}
+            updateStatusPills({ Failed: errMsg });
+          }
+        } catch (err) {
+          updateStatusPills({ Failed: String(err && err.message ? err.message : "request failed") });
+        } finally {
+          btn.disabled = false;
+        }
+      });
     });
   }
 
@@ -489,6 +537,7 @@
 
   document.addEventListener("DOMContentLoaded", () => {
     initControls();
+    initTunnelToggles();
     initProfileSwitchers();
     initSettings();
     startEventStream();

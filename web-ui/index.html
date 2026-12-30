@@ -14,28 +14,59 @@
   <header class="topbar topbar-home">
     <div class="topbar-actions">
       <select class="profile-switcher" aria-label="Active profile" data-profile-switcher hidden></select>
-      <span class="status-pill" data-tunnel-status data-state="disconnected">Disconnected</span>
-      <button type="button" class="icon-btn" data-theme-toggle>Theme</button>
-      <a class="btn" href="/settings">Settings</a>
+      <button type="button" class="status-pill status-toggle" data-tunnel-status data-tunnel-toggle data-state="disconnected" aria-label="Toggle tunnel connection" title="Click to connect or disconnect">
+        <span class="status-dot" aria-hidden="true"></span>
+        <span class="status-label">Offline</span>
+      </button>
+      <button type="button" class="icon-btn icon-only" data-theme-toggle aria-label="Toggle theme" title="Toggle theme">
+        <svg class="icon icon-sun" viewBox="0 0 24 24" aria-hidden="true">
+          <circle cx="12" cy="12" r="4"/>
+          <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/>
+        </svg>
+        <svg class="icon icon-moon" viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M21 12.79A9 9 0 1 1 11.21 3a7 7 0 0 0 9.79 9.79z"/>
+        </svg>
+      </button>
+      <a class="icon-btn icon-only" href="/settings" aria-label="Settings" title="Settings">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+          <circle cx="12" cy="12" r="3"/>
+          <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
+        </svg>
+      </a>
     </div>
   </header>
   <main class="home-main">
-    <h1 class="home-logo">Mewser</h1>
+    <div class="home-brand">
+      <svg class="brand-mark" viewBox="0 0 64 64" aria-hidden="true">
+        <path d="M12 41V15l20 19 20-19v26" fill="none" stroke="currentColor" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
+        <line x1="16" y1="51" x2="48" y2="51" stroke="var(--accent)" stroke-width="4.5" stroke-linecap="round"/>
+      </svg>
+      <h1 class="home-logo">Mewser</h1>
+    </div>
     <form class="omnibox" action="/go" method="get" role="search">
+      <svg class="icon omnibox-icon" viewBox="0 0 24 24" aria-hidden="true">
+        <circle cx="11" cy="11" r="7"/>
+        <path d="M20 20l-3.5-3.5"/>
+      </svg>
       <input
         type="search"
         name="q"
         dir="auto"
-        placeholder="Search the web or enter a URL..."
+        placeholder="Search or enter a URL..."
         autocomplete="off"
         autofocus
         required
       >
-      <button type="submit" class="btn btn-primary">Go</button>
+      <button type="submit" class="btn btn-primary omnibox-submit" aria-label="Go" title="Search or open URL">
+        <svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M5 12h14M13 6l6 6-6 6"/>
+        </svg>
+      </button>
     </form>
+    <div class="connect-banner" data-connect-banner hidden></div>
     <div class="filter-chips" data-filter-chips aria-label="Search scope"></div>
     <div class="recent-searches" data-recent-searches hidden>
-      <span class="recent-label">Recent:</span>
+      <span class="recent-label">Recent</span>
       <div class="recent-list" data-recent-list></div>
       <button type="button" class="recent-clear" data-recent-clear>Clear</button>
     </div>
@@ -43,15 +74,12 @@
       <h2 class="saved-heading">Saved Offline</h2>
       <div class="saved-list" data-saved-list></div>
     </section>
-    <p class="home-hint">Text-first offline reader over MasterDNS tunnel.</p>
   </main>
   <footer class="stats-bar" data-stats-bar>
-    <span data-tunnel-status data-state="disconnected">Disconnected</span>
-    <span>&middot;</span>
     <span data-stat-latency>&mdash;</span>
-    <span>&middot;</span>
+    <span aria-hidden="true">&middot;</span>
     <span data-stat-last>Page zstd: &mdash;</span>
-    <span>&middot;</span>
+    <span aria-hidden="true">&middot;</span>
     <span data-stat-total>Session: 0 B</span>
   </footer>
 </body>

@@ -188,15 +188,25 @@
         link.textContent = item.title || item.url;
         const meta = document.createElement("div");
         meta.className = "saved-meta";
+        if (item.host) {
+          const domainPill = document.createElement("span");
+          domainPill.className = "saved-domain";
+          domainPill.textContent = item.host;
+          meta.appendChild(domainPill);
+        }
         const mins = Math.max(1, Math.ceil((item.word_count || 1) / 200));
-        meta.textContent = (item.host || "") + " \u00b7 " + mins + " min read";
+        const timeSpan = document.createElement("span");
+        timeSpan.textContent = mins + " min read";
+        meta.appendChild(timeSpan);
         info.appendChild(link);
         info.appendChild(meta);
 
         const del = document.createElement("button");
         del.type = "button";
-        del.className = "icon-btn saved-del";
-        del.textContent = "Delete";
+        del.className = "icon-btn icon-only saved-del";
+        del.setAttribute("aria-label", "Delete saved article");
+        del.title = "Delete";
+        del.textContent = "\u00d7";
         del.addEventListener("click", async () => {
           const res = await fetch("/api/bookmarks/" + encodeURIComponent(item.id), {
             method: "DELETE",
@@ -424,8 +434,143 @@
     });
   }
 
+  function initConnectBanner() {
+    const banner = document.querySelector("[data-connect-banner]");
+    if (!banner) return;
+
+    let tunnelKey = "disconnected";
+    let tunnelLabel = "";
+    let sawStateEvent = false;
+    let profiles = [];
+    let activeProfileId = null;
+
+    function activeProfileName() {
+      const found = profiles.find((p) => p.id === activeProfileId) || profiles[0];
+      return found ? (found.name || found.id) : "";
+    }
+
+    function render() {
+      if (tunnelKey === "connected") {
+        banner.hidden = true;
+        banner.innerHTML = "";
+        return;
+      }
+      banner.hidden = false;
+      banner.innerHTML = "";
+
+      const textWrap = document.createElement("span");
+      textWrap.className = "connect-banner-text";
+
+      const dot = document.createElement("span");
+      dot.className = "status-dot";
+      dot.setAttribute("data-state", tunnelKey);
+      dot.setAttribute("aria-hidden", "true");
+      textWrap.appendChild(dot);
+
+      const msg = document.createElement("span");
+      if (!profiles.length) {
+        msg.textContent = "No server configured";
+        textWrap.appendChild(msg);
+        banner.appendChild(textWrap);
+
+        const setupLink = document.createElement("a");
+        setupLink.href = "/settings";
+        setupLink.className = "connect-banner-btn";
+        setupLink.textContent = "Set up a server in Settings";
+        banner.appendChild(setupLink);
+        return;
+      }
+
+      const name = activeProfileName();
+      if (tunnelKey === "starting") {
+        msg.textContent = "Connecting \u00b7 " + name;
+      } else if (tunnelKey === "failed") {
+        msg.textContent = tunnelLabel || ("Connection failed \u00b7 " + name);
+      } else {
+        msg.textContent = "Tunnel offline \u00b7 " + name;
+      }
+      textWrap.appendChild(msg);
+      banner.appendChild(textWrap);
+
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "connect-banner-btn";
+      btn.textContent = tunnelKey === "starting" ? "Connecting..." : "Connect";
+      btn.disabled = tunnelKey === "starting";
+      btn.addEventListener("click", async () => {
+        btn.disabled = true;
+        btn.textContent = "Connecting...";
+        try {
+          const res = await fetch("/api/tunnel/connect", { method: "POST", credentials: "same-origin" });
+          if (!res.ok) {
+            let errMsg = "HTTP " + res.status;
+            try {
+              const text = await res.text();
+              if (text) {
+                const parsed = JSON.parse(text);
+                errMsg = parsed.message || text;
+              }
+            } catch (_) {}
+            tunnelKey = "failed";
+            tunnelLabel = "Failed: " + errMsg;
+            sawStateEvent = true;
+          }
+        } catch (err) {
+          tunnelKey = "failed";
+          tunnelLabel = "Failed: " + String(err && err.message ? err.message : "request failed");
+          sawStateEvent = true;
+        } finally {
+          render();
+        }
+      });
+      banner.appendChild(btn);
+    }
+
+    function loadProfiles() {
+      fetch("/api/profiles", { credentials: "same-origin" })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((data) => {
+          if (data) {
+            profiles = Array.isArray(data.profiles) ? data.profiles : [];
+            activeProfileId = data.active_profile_id || null;
+          }
+          render();
+        })
+        .catch(render);
+    }
+
+    document.addEventListener("mewser:state", (ev) => {
+      if (ev.detail && ev.detail.info) {
+        sawStateEvent = true;
+        tunnelKey = ev.detail.info.key || "disconnected";
+        tunnelLabel = ev.detail.info.label || "";
+        render();
+      }
+    });
+    document.addEventListener("mewser:profiles-updated", loadProfiles);
+
+    fetch("/api/status", { credentials: "same-origin" })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (sawStateEvent) return;
+        if (data && data.tunnel_state) {
+          const st = data.tunnel_state;
+          if (typeof st === "string") tunnelKey = st.toLowerCase();
+          else if (st.Connected || st.ConnectedExternal) tunnelKey = "connected";
+          else if (st.Failed) {
+            tunnelKey = "failed";
+            tunnelLabel = "Failed: " + st.Failed;
+          }
+        }
+        render();
+      })
+      .catch(render);
+    loadProfiles();
+  }
+
   document.addEventListener("DOMContentLoaded", () => {
     initStatsBar();
+    initConnectBanner();
     initFilterChips();
     initRecentSearches();
     initSavedLibrary();

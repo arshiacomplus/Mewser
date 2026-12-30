@@ -62,7 +62,7 @@ pub fn render_search_results(resp: &SearchResponse, query: &str) -> String {
             let href = reader_href(&item.url);
             let _ = write!(
                 results_html,
-                r#"<article class="result-card"><div class="result-domain">{}</div><a class="result-title" dir="auto" href="{}">{}</a><p class="result-snippet" dir="auto">{}</p></article>"#,
+                r#"<article class="result-card"><div class="result-domain"><svg class="result-globe" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg><span>{}</span></div><a class="result-title" dir="auto" href="{}">{}</a><p class="result-snippet" dir="auto">{}</p></article>"#,
                 escape_html(&item.domain),
                 escape_html(&href),
                 escape_html(&item.title),
