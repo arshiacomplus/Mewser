@@ -87,6 +87,18 @@
     document.dispatchEvent(new CustomEvent("mewser:state", { detail: { raw: rawState, info } }));
   }
 
+  async function parseApiError(res) {
+    let errMsg = "HTTP " + res.status;
+    try {
+      const text = await res.text();
+      if (text) {
+        const parsed = JSON.parse(text);
+        errMsg = parsed.message || text;
+      }
+    } catch (_) {}
+    return errMsg;
+  }
+
   function initTunnelToggles() {
     document.querySelectorAll("[data-tunnel-toggle]").forEach((btn) => {
       btn.addEventListener("click", async () => {
@@ -97,15 +109,7 @@
         try {
           const res = await fetch(endpoint, { method: "POST", credentials: "same-origin" });
           if (!res.ok) {
-            let errMsg = "HTTP " + res.status;
-            try {
-              const text = await res.text();
-              if (text) {
-                const parsed = JSON.parse(text);
-                errMsg = parsed.message || text;
-              }
-            } catch (_) {}
-            updateStatusPills({ Failed: errMsg });
+            updateStatusPills({ Failed: await parseApiError(res) });
           }
         } catch (err) {
           updateStatusPills({ Failed: String(err && err.message ? err.message : "request failed") });
@@ -241,9 +245,93 @@
     document.getElementById("backend-direct").hidden = canonical !== "direct";
   }
 
+  function initSettingsTabs() {
+    const tabs = Array.from(document.querySelectorAll("[data-tab-target]"));
+    if (!tabs.length) return;
+    const panels = {
+      connection: document.getElementById("panel-connection"),
+      scanner: document.getElementById("panel-scanner"),
+      logs: document.getElementById("panel-logs"),
+    };
+
+    function activate(name, updateHash) {
+      const key = panels[name] ? name : "connection";
+      tabs.forEach((tab) => {
+        const active = tab.getAttribute("data-tab-target") === key;
+        tab.setAttribute("aria-selected", active ? "true" : "false");
+        tab.tabIndex = active ? 0 : -1;
+      });
+      Object.entries(panels).forEach(([k, panel]) => {
+        if (panel) panel.hidden = k !== key;
+      });
+      if (updateHash && history.replaceState) {
+        history.replaceState(null, "", "#" + key);
+      }
+      document.dispatchEvent(new CustomEvent("mewser:settings-tab", { detail: { tab: key } }));
+    }
+
+    tabs.forEach((tab, idx) => {
+      tab.addEventListener("click", () => activate(tab.getAttribute("data-tab-target"), true));
+      tab.addEventListener("keydown", (ev) => {
+        if (ev.key === "ArrowRight" || ev.key === "ArrowLeft") {
+          ev.preventDefault();
+          const dir = ev.key === "ArrowRight" ? 1 : -1;
+          const next = tabs[(idx + dir + tabs.length) % tabs.length];
+          next.focus();
+          activate(next.getAttribute("data-tab-target"), true);
+        }
+      });
+    });
+
+    document.querySelectorAll("[data-jump-tab]").forEach((btn) => {
+      btn.addEventListener("click", () => activate(btn.getAttribute("data-jump-tab"), true));
+    });
+
+    const initial = (location.hash || "").replace(/^#/, "");
+    activate(panels[initial] ? initial : "connection", false);
+  }
+
+  function initLogControls() {
+    const box = document.getElementById("log-output");
+    const copyBtn = document.getElementById("btn-copy-logs");
+    const clearBtn = document.getElementById("btn-clear-logs");
+    const note = document.getElementById("logs-notice");
+    if (!box) return;
+    const setNote = (msg, tone) => {
+      if (!note) return;
+      note.textContent = msg;
+      if (tone) note.setAttribute("data-tone", tone);
+      else note.removeAttribute("data-tone");
+    };
+    if (copyBtn) {
+      copyBtn.addEventListener("click", async () => {
+        const text = box.textContent || "";
+        if (!text) {
+          setNote("No logs to copy yet.", "");
+          return;
+        }
+        try {
+          await navigator.clipboard.writeText(text);
+          setNote("Logs copied to clipboard.", "ok");
+        } catch (_) {
+          setNote("Clipboard unavailable; select and copy manually.", "err");
+        }
+      });
+    }
+    if (clearBtn) {
+      clearBtn.addEventListener("click", () => {
+        box.textContent = "";
+        setNote("Logs cleared.", "");
+      });
+    }
+  }
+
   function initSettings() {
     const form = document.getElementById("settings-form");
     if (!form) return;
+
+    initSettingsTabs();
+    initLogControls();
 
     const notice = document.getElementById("settings-notice");
     const shareNotice = document.getElementById("share-notice");
@@ -254,8 +342,18 @@
     const failoverBox = document.getElementById("auto-failover");
     let currentCfg = { profiles: [], active_profile_id: null, auto_failover: false, timeout_secs: 30 };
 
-    const setNotice = (msg) => { if (notice) notice.textContent = msg; };
-    const setShareNotice = (msg) => { if (shareNotice) shareNotice.textContent = msg; };
+    const setNotice = (msg, tone) => {
+      if (!notice) return;
+      notice.textContent = msg;
+      if (tone) notice.setAttribute("data-tone", tone);
+      else notice.removeAttribute("data-tone");
+    };
+    const setShareNotice = (msg, tone) => {
+      if (!shareNotice) return;
+      shareNotice.textContent = msg;
+      if (tone) shareNotice.setAttribute("data-tone", tone);
+      else shareNotice.removeAttribute("data-tone");
+    };
 
     function toggleTransportFields() {
       const isSocks = transportSel.value === "socks5";
@@ -278,8 +376,19 @@
         document.getElementById("profile-id").value = "";
         document.getElementById("profile-name").value = "";
         document.getElementById("gateway-token").value = "";
+        document.getElementById("profile-domain").value = "";
+        document.getElementById("profile-resolvers").value = "";
+        document.getElementById("profile-enc-method").value = "1";
+        document.getElementById("profile-key").value = "";
+        document.getElementById("profile-args").value = "";
+        document.getElementById("socks-user").value = "";
+        document.getElementById("socks-pass").value = "";
+        document.getElementById("custom-proxy-url").value = "";
+        document.getElementById("custom-gateway-endpoint").value = "";
+        document.getElementById("direct-gateway-endpoint").value = "";
         setSelectedBackend("master_dns");
         toggleTransportFields();
+        document.dispatchEvent(new CustomEvent("mewser:profile-loaded"));
         return;
       }
       document.getElementById("profile-id").value = profile.id || "";
@@ -315,6 +424,7 @@
       } else {
         document.getElementById("direct-gateway-endpoint").value = b.gateway_endpoint || "";
       }
+      document.dispatchEvent(new CustomEvent("mewser:profile-loaded"));
     }
 
     function refreshProfileSelect() {
@@ -427,10 +537,10 @@
         credentials: "same-origin",
       });
       if (!res.ok) {
-        setNotice("Delete failed: " + (await res.text()));
+        setNotice("Delete failed: " + (await parseApiError(res)), "err");
         return;
       }
-      setNotice("Profile deleted.");
+      setNotice("Profile deleted.", "ok");
       await loadConfig();
     });
 
@@ -443,8 +553,12 @@
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(payload),
         });
-        setNotice(res.ok ? "Auto-failover updated." : "Update failed: " + (await res.text()));
-        if (res.ok) currentCfg.auto_failover = failoverBox.checked;
+        if (res.ok) {
+          currentCfg.auto_failover = failoverBox.checked;
+          setNotice("Auto-failover updated.", "ok");
+        } else {
+          setNotice("Update failed: " + (await parseApiError(res)), "err");
+        }
       });
     }
 
@@ -458,7 +572,7 @@
         body: JSON.stringify(profile),
       });
       if (!res.ok) {
-        setNotice("Save failed: " + (await res.text()));
+        setNotice("Save failed: " + (await parseApiError(res)), "err");
         return;
       }
       const saved = await res.json();
@@ -481,14 +595,14 @@
           body: JSON.stringify({ ...saved, active_profile_id: targetId, timeout_secs: timeoutSecs }),
         });
       }
-      setNotice("Profile saved.");
+      setNotice("Profile saved.", "ok");
       await loadConfig(targetId);
     });
 
     document.getElementById("btn-import-uri").addEventListener("click", async () => {
       const uri = document.getElementById("import-uri-input").value.trim();
       if (!uri) {
-        setShareNotice("Paste a mewser://v1/... link first.");
+        setShareNotice("Paste a mewser://v1/... link first.", "err");
         return;
       }
       const res = await fetch("/api/profile/import-uri", {
@@ -498,38 +612,42 @@
         body: JSON.stringify({ uri }),
       });
       if (!res.ok) {
-        setShareNotice("Import failed: " + (await res.text()));
+        setShareNotice("Import failed: " + (await parseApiError(res)), "err");
         return;
       }
       const data = await res.json();
       document.getElementById("import-uri-input").value = "";
-      setShareNotice("Imported profile: " + data.profile.name);
+      setShareNotice("Imported profile: " + data.profile.name, "ok");
       await loadConfig(data.profile.id);
     });
 
     document.getElementById("btn-export-uri").addEventListener("click", async () => {
       const res = await fetch("/api/profile/export-uri", { credentials: "same-origin" });
       if (!res.ok) {
-        setShareNotice("Export failed: " + (await res.text()));
+        setShareNotice("Export failed: " + (await parseApiError(res)), "err");
         return;
       }
       const data = await res.json();
       try {
         await navigator.clipboard.writeText(data.uri);
-        setShareNotice("Share link copied for '" + data.profile_name + "'.");
+        setShareNotice("Share link copied for '" + data.profile_name + "'.", "ok");
       } catch (_) {
+        const fold = document.querySelector(".import-fold");
+        if (fold) fold.open = true;
         document.getElementById("import-uri-input").value = data.uri;
-        setShareNotice("Generated share link (copy from box above).");
+        setShareNotice("Generated share link (copy from box above).", "");
       }
     });
 
     document.getElementById("btn-connect").addEventListener("click", async () => {
       const res = await fetch("/api/tunnel/connect", { method: "POST", credentials: "same-origin" });
-      setNotice(res.ok ? "Connected." : "Connect failed: " + (await res.text()));
+      if (res.ok) setNotice("Connected.", "ok");
+      else setNotice("Connect failed: " + (await parseApiError(res)), "err");
     });
     document.getElementById("btn-disconnect").addEventListener("click", async () => {
       const res = await fetch("/api/tunnel/disconnect", { method: "POST", credentials: "same-origin" });
-      setNotice(res.ok ? "Disconnected." : "Disconnect failed: " + (await res.text()));
+      if (res.ok) setNotice("Disconnected.", "");
+      else setNotice("Disconnect failed: " + (await parseApiError(res)), "err");
     });
 
     loadConfig().catch((err) => setNotice("Load error: " + err));

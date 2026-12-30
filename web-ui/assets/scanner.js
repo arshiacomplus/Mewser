@@ -25,35 +25,72 @@
     const stopBtn = document.getElementById("btn-stop-scan");
     const starterBtn = document.getElementById("btn-load-starter");
     const applyBtn = document.getElementById("btn-apply-healthy");
-    const resolversBox = document.getElementById("profile-resolvers");
+    const scannerInput = document.getElementById("scanner-resolvers-input");
+    const profileResolversBox = document.getElementById("profile-resolvers");
     const domainBox = document.getElementById("profile-domain");
+    const domainBadge = document.getElementById("scanner-domain-badge");
+    const progressWrap = document.getElementById("scan-progress-wrap");
+    const progressBar = document.getElementById("scan-progress-bar");
+    const progressFill = document.getElementById("scan-progress-fill");
     const progressEl = document.getElementById("scan-progress");
-    const drawer = document.getElementById("scan-results-drawer");
+    const scannerNotice = document.getElementById("scanner-notice");
+    const emptyState = document.getElementById("scan-empty-state");
+    const resultsWrap = document.getElementById("scan-results-wrap");
     const summaryEl = document.getElementById("scan-results-summary");
     const tbody = document.getElementById("scan-results-body");
-    const noticeEl = document.getElementById("settings-notice");
-    if (!scanBtn || !stopBtn || !tbody || !resolversBox) return;
+    const settingsNotice = document.getElementById("settings-notice");
+    if (!scanBtn || !stopBtn || !tbody || !scannerInput) return;
 
     let latestResults = [];
     let runningScanId = 0;
+    let lastSyncedValue = "";
+
+    function setScannerNotice(msg, tone) {
+      if (!scannerNotice) return;
+      scannerNotice.textContent = msg;
+      if (tone) scannerNotice.setAttribute("data-tone", tone);
+      else scannerNotice.removeAttribute("data-tone");
+    }
+
+    function syncFromProfile() {
+      const domain = domainBox ? domainBox.value.trim() : "";
+      if (domainBadge) {
+        domainBadge.textContent = domain
+          ? "Tunnel: " + domain
+          : "No tunnel domain (basic DNS probe)";
+        domainBadge.classList.toggle("has-domain", Boolean(domain));
+      }
+      if (profileResolversBox) {
+        const profileVal = profileResolversBox.value.trim();
+        const curVal = scannerInput.value.trim();
+        if (profileVal && (!curVal || curVal === lastSyncedValue)) {
+          scannerInput.value = profileVal;
+          lastSyncedValue = profileVal;
+        }
+      }
+    }
 
     function setRunning(running) {
       scanBtn.disabled = running;
       stopBtn.hidden = !running;
     }
 
-    function updateProgressText(data) {
+    function updateProgress(data) {
       if (!data || !data.total) {
-        progressEl.textContent = "";
+        if (progressWrap) progressWrap.hidden = true;
         return;
       }
+      if (progressWrap) progressWrap.hidden = false;
+      const pct = Math.min(100, Math.round((data.tested / data.total) * 100));
+      if (progressFill) progressFill.style.width = pct + "%";
+      if (progressBar) progressBar.setAttribute("aria-valuenow", String(pct));
       let msg = "Tested " + data.tested + " / " + data.total + " \u00b7 Healthy " + data.healthy;
       if (data.cancelled) msg += " (stopped)";
       if (data.truncated > 0) msg += " \u00b7 " + data.truncated + " truncated";
-      progressEl.textContent = msg;
+      if (progressEl) progressEl.textContent = msg;
     }
 
-    function renderResults(snap, openDrawer) {
+    function renderResults(snap) {
       latestResults = Array.isArray(snap.results) ? snap.results : [];
       tbody.innerHTML = "";
       latestResults.forEach((item) => {
@@ -95,23 +132,25 @@
 
       const healthyCount = latestResults.filter((r) => r.status === "healthy" && !r.hijacked).length;
       applyBtn.disabled = healthyCount === 0;
-      if (snap.total > 0 || latestResults.length > 0) {
-        drawer.hidden = false;
+      const hasRows = latestResults.length > 0;
+      if (emptyState) emptyState.hidden = hasRows || Boolean(snap.running);
+      if (resultsWrap) resultsWrap.hidden = !hasRows;
+      if (summaryEl) {
         summaryEl.textContent =
-          "Scan Results (" + latestResults.length + " tested, " + healthyCount + " healthy)";
-        if (openDrawer) drawer.open = true;
-      } else {
-        drawer.hidden = true;
+          snap.total > 0 || hasRows
+            ? latestResults.length + " tested \u00b7 " + healthyCount + " healthy"
+            : "";
       }
-      updateProgressText(snap);
+      updateProgress(snap);
       setRunning(Boolean(snap.running));
     }
 
     starterBtn.addEventListener("click", () => {
-      if (!resolversBox.value.trim()) {
-        resolversBox.value = STARTER_LIST;
+      if (!scannerInput.value.trim()) {
+        scannerInput.value = STARTER_LIST;
+        setScannerNotice("Loaded starter public DNS list.", "");
       } else {
-        progressEl.textContent = "Resolvers box is not empty; clear it first to load starter list.";
+        setScannerNotice("Clear the resolver list first to load the starter list.", "");
       }
     });
 
@@ -119,23 +158,28 @@
       const healthy = latestResults
         .filter((r) => r.status === "healthy" && !r.hijacked)
         .map((r) => r.endpoint);
-      if (!healthy.length) return;
-      resolversBox.value = healthy.join("\n");
-      if (noticeEl) {
-        noticeEl.textContent =
-          "Applied " + healthy.length + " healthy resolver(s). Click Save Profile to persist.";
+      if (!healthy.length || !profileResolversBox) return;
+      profileResolversBox.value = healthy.join("\n");
+      lastSyncedValue = profileResolversBox.value;
+      const msg = "Applied " + healthy.length + " healthy resolver(s) to profile. Click Save Profile to persist.";
+      setScannerNotice(msg, "ok");
+      if (settingsNotice) {
+        settingsNotice.textContent = msg;
+        settingsNotice.setAttribute("data-tone", "ok");
       }
     });
 
     scanBtn.addEventListener("click", async () => {
-      const raw = resolversBox.value.trim();
+      const raw = scannerInput.value.trim();
       if (!raw) {
-        progressEl.textContent = "Add resolvers or click Load Starter List first.";
+        setScannerNotice("Add resolvers or click Load Starter List first.", "err");
         return;
       }
       const tunnelDomain = domainBox ? domainBox.value.trim() : "";
+      setScannerNotice("", "");
       setRunning(true);
-      progressEl.textContent = "Starting scan...";
+      updateProgress({ tested: 0, total: 1, healthy: 0, truncated: 0 });
+      if (progressEl) progressEl.textContent = "Starting scan...";
       const res = await fetch("/api/resolvers/scan", {
         method: "POST",
         credentials: "same-origin",
@@ -147,19 +191,27 @@
       });
       if (!res.ok) {
         setRunning(false);
-        progressEl.textContent = "Scan failed: " + (await res.text());
+        let errMsg = "HTTP " + res.status;
+        try {
+          const text = await res.text();
+          if (text) {
+            const parsed = JSON.parse(text);
+            errMsg = parsed.message || text;
+          }
+        } catch (_) {}
+        setScannerNotice("Scan failed: " + errMsg, "err");
+        if (progressWrap) progressWrap.hidden = true;
         return;
       }
       const started = await res.json();
       runningScanId = started.scan_id;
-      updateProgressText({
+      updateProgress({
         tested: 0,
         total: started.total,
         healthy: 0,
         truncated: started.truncated,
       });
-      drawer.hidden = false;
-      drawer.open = true;
+      if (emptyState) emptyState.hidden = true;
     });
 
     stopBtn.addEventListener("click", async () => {
@@ -169,33 +221,40 @@
           method: "POST",
           credentials: "same-origin",
         });
-        if (res.ok) renderResults(await res.json(), true);
+        if (res.ok) renderResults(await res.json());
       } finally {
         stopBtn.disabled = false;
       }
     });
+
+    if (domainBox) domainBox.addEventListener("input", syncFromProfile);
+    document.addEventListener("mewser:settings-tab", (ev) => {
+      if (ev.detail && ev.detail.tab === "scanner") syncFromProfile();
+    });
+    document.addEventListener("mewser:profile-loaded", syncFromProfile);
 
     document.addEventListener("mewser:scan-progress", (ev) => {
       const d = ev.detail;
       if (!d || (runningScanId && d.scan_id < runningScanId)) return;
       runningScanId = d.scan_id;
       setRunning(Boolean(d.running));
-      updateProgressText(d);
+      updateProgress(d);
     });
 
     document.addEventListener("mewser:scan-done", (ev) => {
       const snap = ev.detail;
       if (!snap || (runningScanId && snap.scan_id < runningScanId)) return;
       runningScanId = snap.scan_id;
-      renderResults(snap, true);
+      renderResults(snap);
     });
 
+    syncFromProfile();
     fetch("/api/resolvers/scan/status", { credentials: "same-origin" })
       .then((r) => (r.ok ? r.json() : null))
       .then((snap) => {
         if (snap && (snap.total > 0 || snap.running)) {
           runningScanId = snap.scan_id;
-          renderResults(snap, false);
+          renderResults(snap);
         }
       })
       .catch(() => {});
