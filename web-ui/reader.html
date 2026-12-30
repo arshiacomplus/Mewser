@@ -12,21 +12,60 @@
 </head>
 <body data-page="reader">
   <header class="topbar topbar-reader">
-    <div class="topbar-nav">
-      <a class="brand" href="/" aria-label="Mewser Home">Mewser</a>
-      <a class="btn" href="/">&larr; Home</a>
-    </div>
+    <a class="brand" href="/" aria-label="Mewser Home" title="Mewser Home">
+      <svg class="brand-mark brand-mark-sm" viewBox="0 0 64 64" aria-hidden="true">
+        <path d="M12 41V15l20 19 20-19v26" fill="none" stroke="currentColor" stroke-width="6.5" stroke-linecap="round" stroke-linejoin="round"/>
+        <line x1="16" y1="51" x2="48" y2="51" stroke="var(--accent)" stroke-width="5" stroke-linecap="round"/>
+      </svg>
+      <span class="brand-word">Mewser</span>
+    </a>
+    <form class="omnibox omnibox-compact" action="/go" method="get" role="search">
+      <svg class="icon icon-sm omnibox-icon" viewBox="0 0 24 24" aria-hidden="true">
+        <circle cx="11" cy="11" r="7"/>
+        <path d="M20 20l-3.5-3.5"/>
+      </svg>
+      <input type="search" name="q" dir="ltr" value="{{SOURCE_URL}}" placeholder="Search or enter a URL..." required>
+      <button type="submit" class="btn btn-primary omnibox-submit omnibox-submit-sm" aria-label="Go" title="Search or open URL">
+        <svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M5 12h14M13 6l6 6-6 6"/>
+        </svg>
+      </button>
+    </form>
     <div class="topbar-actions">
       <select class="profile-switcher" aria-label="Active profile" data-profile-switcher hidden></select>
-      <button type="button" class="icon-btn" data-font-delta="-1" aria-label="Decrease font size">A-</button>
-      <button type="button" class="icon-btn" data-font-delta="1" aria-label="Increase font size">A+</button>
-      <button type="button" class="icon-btn" data-theme-toggle>Theme</button>
-      <a class="btn" href="/settings">Settings</a>
+      <button type="button" class="status-pill status-toggle" data-tunnel-status data-tunnel-toggle data-state="disconnected" aria-label="Toggle tunnel connection" title="Click to connect or disconnect">
+        <span class="status-dot" aria-hidden="true"></span>
+        <span class="status-label">Offline</span>
+      </button>
+      <button type="button" class="icon-btn icon-only" data-theme-toggle aria-label="Toggle theme" title="Toggle theme">
+        <svg class="icon icon-sun" viewBox="0 0 24 24" aria-hidden="true">
+          <circle cx="12" cy="12" r="4"/>
+          <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/>
+        </svg>
+        <svg class="icon icon-moon" viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M21 12.79A9 9 0 1 1 11.21 3a7 7 0 0 0 9.79 9.79z"/>
+        </svg>
+      </button>
+      <a class="icon-btn icon-only" href="/settings" aria-label="Settings" title="Settings">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+          <circle cx="12" cy="12" r="3"/>
+          <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
+        </svg>
+      </a>
+    </div>
+    <div class="read-progress" aria-hidden="true">
+      <div class="read-progress-fill" data-read-progress></div>
     </div>
   </header>
   <article class="reader-article">
     <div class="reader-toolbar">
-      <span class="reader-time">{{READING_TIME}}</span>
+      <div class="reader-toolbar-left">
+        <span class="reader-time">{{READING_TIME}}</span>
+        <span class="font-toggle" role="group" aria-label="Font size">
+          <button type="button" class="font-btn" data-font-delta="-1" aria-label="Decrease font size">A-</button>
+          <button type="button" class="font-btn" data-font-delta="1" aria-label="Increase font size">A+</button>
+        </span>
+      </div>
       <div class="reader-toolbar-group">
         <span class="width-toggle" role="group" aria-label="Reading width">
           <button type="button" class="width-btn" data-width-opt="compact" aria-pressed="false">Compact</button>
@@ -41,11 +80,19 @@
           data-url="{{SOURCE_URL}}"
           data-saved-id="{{SAVED_ID}}"
           aria-pressed="{{SAVE_PRESSED}}"
-        >{{SAVE_LABEL}}</button>
+        >
+          <svg class="icon icon-sm icon-bookmark" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M6 4a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v18l-7-4-7 4V4z"/>
+          </svg>
+          <span class="save-label">{{SAVE_LABEL}}</span>
+        </button>
       </div>
     </div>
     <h1 class="reader-title" dir="auto">{{TITLE}}</h1>
-    <div class="reader-meta">{{DOMAIN}} &middot; {{SOURCE_URL}}</div>
+    <div class="reader-meta">
+      <span class="reader-domain-pill">{{DOMAIN}}</span>
+      <span class="reader-url" dir="ltr">{{SOURCE_URL}}</span>
+    </div>
     {{DESCRIPTION_HTML}}
     {{TOC_HTML}}
     <section class="reader-body">
@@ -54,12 +101,10 @@
     {{LINKS_HTML}}
   </article>
   <footer class="stats-bar" data-stats-bar>
-    <span data-tunnel-status data-state="disconnected">Disconnected</span>
-    <span>&middot;</span>
     <span data-stat-latency>&mdash;</span>
-    <span>&middot;</span>
+    <span aria-hidden="true">&middot;</span>
     <span data-stat-last>Page zstd: &mdash;</span>
-    <span>&middot;</span>
+    <span aria-hidden="true">&middot;</span>
     <span data-stat-total>Session: 0 B</span>
   </footer>
 </body>

@@ -216,7 +216,7 @@ pub fn render_reader_page(page: &ExtractedPage, saved_id: Option<&str>) -> Strin
                     .unwrap_or_else(|| image_fallback_label(&safe_src));
                 let _ = write!(
                     content_html,
-                    r#"<figure class="img-card" data-img-url="{}"><div class="img-card-bar"><span class="img-card-label" dir="auto">{}</span><span class="img-card-actions"><span class="img-card-size" data-img-size></span><button type="button" class="btn img-load-btn" data-img-load>Load Image</button><button type="button" class="btn img-toggle-btn" data-img-toggle hidden>Hide</button></span></div><div class="img-card-slot" data-img-slot hidden></div></figure>"#,
+                    r#"<figure class="img-card" data-img-url="{}"><div class="img-card-bar"><span class="img-card-label-wrap"><svg class="icon icon-sm img-card-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="1.5"/><path d="M21 15l-4.5-4.5L7 20"/></svg><span class="img-card-label" dir="auto">{}</span></span><span class="img-card-actions"><span class="img-card-size" data-img-size></span><button type="button" class="btn img-load-btn" data-img-load>Load Image</button><button type="button" class="btn img-toggle-btn" data-img-toggle hidden>Hide</button></span></div><div class="img-card-slot" data-img-slot hidden></div></figure>"#,
                     escape_html(&safe_src),
                     escape_html(&label)
                 );
@@ -235,7 +235,7 @@ pub fn render_reader_page(page: &ExtractedPage, saved_id: Option<&str>) -> Strin
             }
             let _ = write!(
                 s,
-                r#"<li dir="auto"><a href="{}">{}</a></li>"#,
+                r#"<li><a class="reader-link-row" href="{}"><span dir="auto">{}</span><svg class="icon icon-sm reader-link-arrow" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg></a></li>"#,
                 escape_html(&href),
                 escape_html(&link.text)
             );

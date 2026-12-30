@@ -260,6 +260,12 @@
     const saveBtn = document.getElementById("btn-save-offline");
     if (!saveBtn) return;
 
+    function setSaveLabel(text) {
+      const labelEl = saveBtn.querySelector(".save-label");
+      if (labelEl) labelEl.textContent = text;
+      else saveBtn.textContent = text;
+    }
+
     async function toggleSave() {
       const savedId = saveBtn.getAttribute("data-saved-id") || "";
       const url = saveBtn.getAttribute("data-url") || "";
@@ -273,7 +279,7 @@
           if (res.ok) {
             saveBtn.setAttribute("data-saved-id", "");
             saveBtn.setAttribute("aria-pressed", "false");
-            saveBtn.textContent = "Save Offline";
+            setSaveLabel("Save Offline");
           }
         } else if (url) {
           const res = await fetch("/api/bookmarks", {
@@ -286,7 +292,7 @@
             const meta = await res.json();
             saveBtn.setAttribute("data-saved-id", meta.id);
             saveBtn.setAttribute("aria-pressed", "true");
-            saveBtn.textContent = "Saved Offline";
+            setSaveLabel("Saved Offline");
           }
         }
       } finally {
@@ -296,6 +302,28 @@
 
     saveBtn.addEventListener("click", toggleSave);
     document.addEventListener("mewser:toggle-save", toggleSave);
+  }
+
+  function initReadProgress() {
+    const bar = document.querySelector("[data-read-progress]");
+    if (!bar) return;
+    let ticking = false;
+    function update() {
+      ticking = false;
+      const doc = document.documentElement;
+      const max = doc.scrollHeight - window.innerHeight;
+      const pct = max > 0 ? Math.min(100, Math.max(0, (window.scrollY / max) * 100)) : 0;
+      bar.style.width = pct.toFixed(1) + "%";
+    }
+    function schedule() {
+      if (!ticking) {
+        ticking = true;
+        window.requestAnimationFrame(update);
+      }
+    }
+    window.addEventListener("scroll", schedule, { passive: true });
+    window.addEventListener("resize", schedule, { passive: true });
+    update();
   }
 
   function initClickToLoadImages() {
@@ -575,6 +603,7 @@
     initRecentSearches();
     initSavedLibrary();
     initReaderExtras();
+    initReadProgress();
     initClickToLoadImages();
     initShortcuts();
   });
