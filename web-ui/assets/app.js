@@ -361,9 +361,7 @@
       fixedFields.hidden = isSocks;
       if (isSocks) {
         const proxyAddr = document.getElementById("socks-proxy-addr");
-        const gwEndpoint = document.getElementById("socks-gateway-endpoint");
         if (!proxyAddr.value.trim()) proxyAddr.value = "127.0.0.1:1080";
-        if (!gwEndpoint.value.trim()) gwEndpoint.value = "127.0.0.1:4040";
       } else {
         const fixedEndpoint = document.getElementById("fixed-endpoint");
         if (!fixedEndpoint.value.trim()) fixedEndpoint.value = "127.0.0.1:4040";
@@ -411,7 +409,7 @@
         transportSel.value = tr.type;
         if (tr.type === "socks5") {
           document.getElementById("socks-proxy-addr").value = tr.proxy_addr || "127.0.0.1:1080";
-          document.getElementById("socks-gateway-endpoint").value = tr.gateway_endpoint || "127.0.0.1:4040";
+          document.getElementById("socks-gateway-endpoint").value = tr.gateway_endpoint || "";
           document.getElementById("socks-user").value = (tr.auth && tr.auth.username) || "";
           document.getElementById("socks-pass").value = (tr.auth && tr.auth.password) || "";
         } else {

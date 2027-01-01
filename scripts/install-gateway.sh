@@ -493,20 +493,20 @@ if [[ -z "${TUNNEL}" ]]; then
     elif [[ "${BIND_EXPLICIT}" -eq 0 && -r /dev/tty && -w /dev/tty ]]; then
         printf '%s\n' \
             "Select MasterDNS server tunnel mode:" \
-            "  [1] SOCKS5 (binds gateway to VPS IPv4, firewall-locked to loopback \`lo\` only) [default]" \
-            "  [2] Fixed-TCP (binds gateway to 127.0.0.1:4040, no firewall changes needed)" \
+            "  [1] Fixed-TCP (binds gateway to 127.0.0.1:4040, no firewall changes needed) [default]" \
+            "  [2] SOCKS5 (binds gateway to VPS IPv4, firewall-locked to loopback \`lo\` only)" \
             >/dev/tty
         printf 'Enter choice [1]: ' >/dev/tty
         TUNNEL_CHOICE=""
         read -r TUNNEL_CHOICE </dev/tty || TUNNEL_CHOICE=""
         case "${TUNNEL_CHOICE}" in
-            ""|1|socks5|SOCKS5) TUNNEL="socks5" ;;
-            2|tcp|TCP|fixed-tcp) TUNNEL="tcp" ;;
-            *) die "Invalid selection '${TUNNEL_CHOICE}'. Expected 1 (socks5) or 2 (tcp)." ;;
+            ""|1|tcp|TCP|fixed-tcp) TUNNEL="tcp" ;;
+            2|socks5|SOCKS5) TUNNEL="socks5" ;;
+            *) die "Invalid selection '${TUNNEL_CHOICE}'. Expected 1 (tcp) or 2 (socks5)." ;;
         esac
     else
-        echo "Defaulting tunnel mode to 'socks5'."
-        TUNNEL="socks5"
+        echo "Defaulting tunnel mode to 'tcp'."
+        TUNNEL="tcp"
     fi
 fi
 
@@ -515,18 +515,18 @@ case "${TUNNEL}" in
     *) die "Invalid --tunnel '${TUNNEL}'. Expected 'socks5' or 'tcp'." ;;
 esac
 
-if [[ -n "${TLS_DOMAIN}" && "${TUNNEL}" == "socks5" ]] && ! is_loopback_bind "${BIND_ADDR}"; then
-    die "Cannot combine --tls-domain with non-loopback --tunnel socks5. Use --tunnel tcp or a loopback --bind."
+if [[ "${TUNNEL}" == "socks5" && "${BIND_EXPLICIT}" -eq 1 ]] && is_loopback_bind "${BIND_ADDR}"; then
+    die "Cannot combine --tunnel socks5 with loopback --bind '${BIND_ADDR}'; MasterDnsVPN blocks SOCKS5 targets on loopback. Use --tunnel tcp or pass a non-loopback --bind <SERVER_IP>:4040."
+fi
+
+if [[ -n "${TLS_DOMAIN}" && "${TUNNEL}" == "socks5" ]]; then
+    die "Cannot combine --tls-domain with --tunnel socks5 (loopback gateway required for Caddy TLS). Use --tunnel tcp or omit --tls-domain."
 fi
 
 if [[ "${TUNNEL}" == "socks5" && "${BIND_EXPLICIT}" -eq 0 ]]; then
-    if [[ -n "${TLS_DOMAIN}" ]]; then
-        BIND_ADDR="127.0.0.1:4040"
-    else
-        PRIMARY_IP="$(detect_primary_ipv4)"
-        [[ -n "${PRIMARY_IP}" ]] || die "Could not auto-detect primary VPS IPv4. Re-run with --bind <SERVER_IP>:4040."
-        BIND_ADDR="${PRIMARY_IP}:4040"
-    fi
+    PRIMARY_IP="$(detect_primary_ipv4)"
+    [[ -n "${PRIMARY_IP}" ]] || die "Could not auto-detect primary VPS IPv4. Re-run with --bind <SERVER_IP>:4040."
+    BIND_ADDR="${PRIMARY_IP}:4040"
 elif [[ "${TUNNEL}" == "tcp" && "${BIND_EXPLICIT}" -eq 0 ]]; then
     BIND_ADDR="127.0.0.1:4040"
 fi

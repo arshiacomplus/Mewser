@@ -2,8 +2,8 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use mewser_core::{
-    write_client_config_dir, CoreError, MasterDnsController, MasterDnsLaunchSpec, MasterDnsProfile,
-    Socks5Auth, TunnelState, TunnelTransport,
+    generate_client_config_toml, write_client_config_dir, CoreError, MasterDnsController,
+    MasterDnsLaunchSpec, MasterDnsProfile, Socks5Auth, TunnelState, TunnelTransport,
 };
 use tokio::net::TcpListener;
 
@@ -171,6 +171,27 @@ fn generates_private_client_config_dir_and_cleans_up_on_drop() {
         "temp config dir should be removed on drop"
     );
     let _ = std::fs::remove_dir_all(&custom_base);
+}
+
+#[test]
+fn fixed_tcp_generates_tcp_client_config_toml() {
+    let profile = MasterDnsProfile {
+        id: "tcp1".into(),
+        name: "Fixed TCP".into(),
+        domain: "t.example.org".into(),
+        resolvers: vec!["1.1.1.1:53".into()],
+        encryption_method: 1,
+        encryption_key: "secret-key".into(),
+        transport: TunnelTransport::FixedTcp {
+            endpoint: "127.0.0.1:4040".parse().expect("addr"),
+        },
+        extra_args: vec![],
+    };
+
+    let toml = generate_client_config_toml(&profile).expect("generate toml");
+    assert!(toml.contains(r#"PROTOCOL_TYPE = "TCP""#));
+    assert!(toml.contains(r#"LISTEN_IP = "127.0.0.1""#));
+    assert!(toml.contains("LISTEN_PORT = 4040"));
 }
 
 #[cfg(unix)]

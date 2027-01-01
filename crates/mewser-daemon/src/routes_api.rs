@@ -14,8 +14,6 @@ use crate::error::DaemonError;
 use crate::routes_scanner::ScanEvent;
 use crate::state::DaemonState;
 
-const DEFAULT_READY_TIMEOUT: Duration = Duration::from_secs(10);
-
 #[derive(Serialize)]
 pub struct StatusResponse {
     pub tunnel_state: TunnelState,
@@ -83,12 +81,13 @@ pub async fn connect_handler(
                 extra_secrets.push(tok);
             }
             let runtime_dir = state.config_path.parent().map(|p| p.join("run"));
+            let ready_timeout = Duration::from_secs(cfg.timeout_secs.clamp(15, 120));
             state
                 .controller
                 .start_profile(
                     binary_path,
                     &mdns,
-                    DEFAULT_READY_TIMEOUT,
+                    ready_timeout,
                     &extra_secrets,
                     runtime_dir.as_deref(),
                 )
@@ -96,6 +95,11 @@ pub async fn connect_handler(
 
             let client = state.build_gateway_client_for(&cfg, &profile)?;
             if let Err(err) = client.health().await {
+                if let Err(stop_err) = state.controller.stop().await {
+                    state.controller.emit_log(format!(
+                        "failed to stop tunnel after health error: {stop_err}"
+                    ));
+                }
                 let msg = format!("gateway health check failed: {err}");
                 state
                     .controller
